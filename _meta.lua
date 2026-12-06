@@ -5,6 +5,6 @@
 return {
     name        = "Sefirah",
     fullname    = "Sefirah",
-    version     = "1.8",
+    version     = "1.8.1",
     description = "Web novel tracking and EPUB export — fork of Mythos (unitreign)",
 }

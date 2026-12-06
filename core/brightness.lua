@@ -48,17 +48,29 @@ local function adjust_brightness(powerd, up, dist, sh)
     toast(string.format(T("Luminosité : %d %%"), math.floor((new - fl_min) * 100 / levels + 0.5)))
 end
 
+-- Chaleur : l'API PUBLIQUE de KOReader (powerd:setWarmth / :frontlightWarmth) parle toujours en 0..100,
+-- quelle que soit l'échelle native de la liseuse (0..10 sur beaucoup de Kobo, 0..24 sur Kindle…).
+-- powerd.fl_warmth_min/max sont, eux, dans l'échelle NATIVE : les mélanger avec l'API publique bloquait
+-- la chaleur à 10 ou 24 (donc plus froide), alors que la bulle affichait 100 %. On reste donc en 0..100.
+local WARMTH_MIN, WARMTH_MAX = 0, 100
+
 local function adjust_warmth(powerd, up, dist, sh)
-    local w_min, w_max = tonumber(powerd.fl_warmth_min) or 0, tonumber(powerd.fl_warmth_max) or 100
-    local levels = math.max(1, w_max - w_min)
+    local levels = WARMTH_MAX - WARMTH_MIN
     local delta = math.max(1, math.floor(dist / sh * levels * SENSITIVITY + 0.5))
-    local cur = tonumber(powerd.frontlightWarmth and powerd:frontlightWarmth() or powerd.fl_warmth) or w_min
-    local new = math.max(w_min, math.min(w_max, cur + (up and delta or -delta)))
+    local cur = tonumber(powerd.frontlightWarmth and powerd:frontlightWarmth() or powerd.fl_warmth) or WARMTH_MIN
+    local new = math.max(WARMTH_MIN, math.min(WARMTH_MAX, cur + (up and delta or -delta)))
+    -- Liseuse sans mélangeur (anciens Kobo à lumière naturelle) : la chaleur ne s'applique que si l'éclairage
+    -- est allumé. On l'allume, comme pour la luminosité.
+    if powerd.isFrontlightOn and not powerd:isFrontlightOn() and powerd.turnOnFrontlight then
+        powerd:turnOnFrontlight()
+    end
     powerd:setWarmth(new)
     pcall(function()
         UIManager:broadcastEvent(require("ui/event"):new("FrontlightStateChanged"))
     end)
-    toast(string.format(T("Chaleur : %d %%"), math.floor((new - w_min) * 100 / levels + 0.5)))
+    -- On affiche la valeur réellement appliquée (relue sur l'appareil quand c'est possible).
+    local shown = tonumber(powerd.frontlightWarmth and powerd:frontlightWarmth()) or new
+    toast(string.format(T("Chaleur : %d %%"), math.floor((shown - WARMTH_MIN) * 100 / levels + 0.5)))
 end
 
 -- Renvoie true si le geste a été utilisé (l'appelant ne fait alors rien d'autre).

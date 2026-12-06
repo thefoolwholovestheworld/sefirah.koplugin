@@ -1,3 +1,23 @@
+# Sefirah v1.8.1
+
+## Français
+
+### Corrections
+- **Chaleur de l'éclairage au doigt** : glisser le long du bord droit ne changeait presque rien sur beaucoup de liseuses (Kobo, Kindle), alors que la bulle affichait un pourcentage élevé. La chaleur se règle maintenant correctement et la bulle affiche la valeur réellement appliquée. Sur les anciennes liseuses sans mélangeur, l'éclairage est allumé au besoin.
+
+### Informations
+- **Boutons physiques** : confirmés sur Kobo Libra 2 et Kindle Voyage. Sur Kindle Voyage, il faut aussi installer le patch KOReader `2-voyage-pagekeys` (sans lui, les boutons ne fonctionnent dans aucune partie de KOReader).
+
+## English
+
+### Fixes
+- **Warmth by swipe**: swiping along the right edge did almost nothing on many e-readers (Kobo, Kindle) while the bubble showed a high percentage. Warmth is now set correctly and the bubble shows the value actually applied. On older e-readers without a light mixer, the light is turned on when needed.
+
+### Info
+- **Physical buttons**: confirmed on Kobo Libra 2 and Kindle Voyage. On the Kindle Voyage you also need to install the KOReader patch `2-voyage-pagekeys` (without it, the buttons don't work anywhere in KOReader).
+
+---
+
 # Sefirah v1.8
 
 ## Français
