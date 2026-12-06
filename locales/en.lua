@@ -1326,4 +1326,11 @@ return {
     ["Séries TV"] = "TV Shows",
     ["Théâtre"] = "Theater",
     ["Divers"] = "Misc",
+    ["File d'attente et réglages de téléchargement"] = "Download queue and settings",
+    ["File de téléchargement"] = "Download queue",
+    ["Réglages de téléchargement"] = "Download settings",
+    ["Genre / Tag"] = "Genre / Tag",
+    ["Popularité (vues)"] = "Popularity (views)",
+    ["Ajout récent"] = "Recently added",
+    ["Nb de chapitres"] = "Chapter count",
 }
