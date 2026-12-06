@@ -24,7 +24,7 @@ local function hub_base()
     local S = settings()
     local u = S and S:get("hub_url")
     if type(u) ~= "string" or not u:match("^https?://") then u = DEFAULT_HUB end
-    return (u:gsub("/+$", "")) .. "/"   -- exactement un « / » final (gsub("/*$","/") le doublerait sous LuaJIT)
+    return (u:gsub("/*$", "/"))
 end
 
 local function hub_origin() return hub_base():match("^(https?://[^/]+)") end

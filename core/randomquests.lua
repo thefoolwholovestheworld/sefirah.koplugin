@@ -56,7 +56,10 @@ local function make(period, c, level, seed)
     local rand = rng(seed)
     local daily = period == "daily"
     local L = math.max(1, tonumber(level) or 1)
-    local lf = math.min(2.5, 1 + 0.08 * (L - 1))   -- facteur de niveau sur les objectifs
+    -- Facteur de niveau sur les objectifs. Plafonné à 2,5 depuis le niveau 20, les objectifs ne grandissaient plus
+    -- du tout après : maintenant jusqu'à 6 (atteint au niveau 51), pente de 0,10 par niveau. Les plafonds par famille
+    -- ont été relevés en conséquence (v1.8).
+    local lf = math.min(6, 1 + 0.10 * (L - 1))
 
     -- Objectifs des 5 paliers d'une famille : strictement croissants, multiples de 5 si `five`.
     local function goals(base, mults, cap, five, minimum, scaled)
@@ -79,23 +82,23 @@ local function make(period, c, level, seed)
     local PAGE_M = { 0.4, 0.7, 1, 1.6, 2.4 }
     if daily then
         family("chapters", "doc", { "Une histoire avance", "Au prochain chapitre", "Chapitres à la chaîne", "Soif d'histoires", "Marathon de chapitres" },
-            "daily_chapters", goals(2, { 1, 1.5, 2, 3, 4.5 }, 25, false, 2), "Terminer %d chapitres aujourd'hui")
+            "daily_chapters", goals(2, { 1, 1.5, 2, 3, 4.5 }, 60, false, 2), "Terminer %d chapitres aujourd'hui")
         family("pages", "book", { "Une bonne séance", "Voyage entre les lignes", "Le défi des pages", "Dévoreur de pages", "Journée de lecture" },
-            "daily_pages", goals(25, PAGE_M, 300, true), "Lire %d pages aujourd'hui")
+            "daily_pages", goals(25, PAGE_M, 500, true), "Lire %d pages aujourd'hui")
         family("time", "clock", { "Une vraie pause lecture", "Du temps pour soi", "Immersion prolongée", "Plongée profonde", "Journée immergée" },
-            "daily_minutes", goals(20, { 0.5, 0.75, 1, 1.75, 2.75 }, 150, true), "Lire pendant %d minutes aujourd'hui")
+            "daily_minutes", goals(20, { 0.5, 0.75, 1, 1.75, 2.75 }, 360, true), "Lire pendant %d minutes aujourd'hui")
         family("focus", "flame", { "Une histoire captivante", "Au cœur d'un récit", "Impossible de décrocher", "Fidèle à un récit", "Dévoré d'une traite" },
-            "daily_best", goals(20, PAGE_M, 250, true), "Lire %d pages dans un même titre aujourd'hui")
+            "daily_best", goals(20, PAGE_M, 400, true), "Lire %d pages dans un même titre aujourd'hui")
         family("new", "star", { "À la découverte", "Nouveaux horizons", "Explorateur d'histoires", "Grand explorateur", "Chasseur de pépites" },
             "daily_new", goals(1, { 1, 2, 3, 4, 5 }, 5, false, 1, false), "Commencer %d nouveaux titres aujourd'hui",
             "Commencer %d nouveau titre aujourd'hui")
     else
         family("chapters", "doc", { "Une histoire avance", "Au prochain chapitre", "Chapitres à la chaîne", "Soif d'histoires", "Marathon de chapitres" },
-            "weekly_chapters", goals(8, { 0.5, 0.75, 1, 1.5, 2.2 }, 60, false, 4), "Terminer %d chapitres cette semaine")
+            "weekly_chapters", goals(8, { 0.5, 0.75, 1, 1.5, 2.2 }, 120, false, 4), "Terminer %d chapitres cette semaine")
         family("pages", "book", { "Une belle semaine", "Voyage entre les lignes", "Le défi des pages", "Dévoreur de pages", "Semaine de lecture" },
-            "weekly_pages", goals(120, PAGE_M, 1500, true), "Lire %d pages cette semaine")
+            "weekly_pages", goals(120, PAGE_M, 2500, true), "Lire %d pages cette semaine")
         family("time", "clock", { "Du temps pour soi", "Une semaine immergée", "Immersion prolongée", "Plongée profonde", "Semaine d'ermite" },
-            "weekly_minutes", goals(90, { 0.5, 0.75, 1, 1.75, 2.75 }, 600, true), "Lire pendant %d minutes cette semaine")
+            "weekly_minutes", goals(90, { 0.5, 0.75, 1, 1.75, 2.75 }, 1500, true), "Lire pendant %d minutes cette semaine")
         family("new", "star", { "À la découverte", "Nouveaux horizons", "Explorateur d'histoires", "Grand explorateur", "Chasseur de pépites" },
             "weekly_new", { 1, 2, 3, 5, 8 }, "Commencer %d nouveaux titres cette semaine", "Commencer %d nouveau titre cette semaine")
         family("days", "calendar", { "Le rendez-vous lecture", "Une semaine de lecteur", "Un jour sur deux", "Presque tous les jours", "Tous les jours une histoire" },

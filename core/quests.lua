@@ -18,8 +18,12 @@ local function n(v) return tonumber(v) or 0 end
 local MIN_PAGE_SECS     = 15    -- page restée affichée moins de 15 s : survolée, rien n'est compté
 local MAX_PAGE_SECS     = 300   -- au-delà de 5 min : pause / liseuse posée, rien n'est compté non plus
 local MIN_MANGA_PAGE_SECS = 5   -- mangas : une page d'images se lit vite, seuil plus bas
-local XP_PAGE, XP_CHAPTER = 5, 20              -- novels
-local XP_PAGE_MANGA, XP_CHAPTER_MANGA = 2, 10  -- mangas (moins de lecture par page)
+-- Multiplicateurs d'XP : change ces deux nombres pour régler la vitesse de progression.
+-- READ_XP_MULT : XP de lecture (pages, chapitres). QUEST_XP_MULT : quêtes (jour/semaine/mois) et succès.
+-- Si tu modifies READ_XP_MULT, pense aux limites du Worker (voir DAILY_XP_LIMIT dans worker.js).
+local READ_XP_MULT, QUEST_XP_MULT = 10, 10
+local XP_PAGE, XP_CHAPTER = 5 * READ_XP_MULT, 20 * READ_XP_MULT              -- novels
+local XP_PAGE_MANGA, XP_CHAPTER_MANGA = 2 * READ_XP_MULT, 10 * READ_XP_MULT  -- mangas (moins de lecture par page)
 local MIN_CHAPTER_PAGES = 3     -- pages réellement lues pour qu'un chapitre soit « terminé »
 
 local Progression = require("core.progression")
@@ -80,14 +84,37 @@ local function roll(d)
     if d.month_key ~= mo then   -- nouveau mois : les quêtes « Long terme » repartent de zéro
         d.month_key, d.monthly_pages, d.monthly_chapters, d.monthly_days = mo, 0, 0, 0
         d.monthly_seconds, d.monthly_new = 0, 0
+        d.month_level = level_of(d.xp)
         rolled = true
     end
+    if not d.month_level then d.month_level = level_of(d.xp); rolled = true end
     if type(d.daily_titles) ~= "table" then d.daily_titles = {}; rolled = true end
     if not d.daily_level then d.daily_level = level_of(d.xp); rolled = true end
     if not d.week_level then d.week_level = level_of(d.xp); rolled = true end
     if d.progression_version ~= 2 then
         d.progression_version = 2
         d.daily_level, d.week_level = level_of(d.xp), level_of(d.xp)
+        rolled = true
+    end
+    if d.ach_version ~= 2 then
+        -- v1.8 : les succès sont rééquilibrés et remis à zéro pour pouvoir être refaits. Leur progression
+        -- repart de CE moment (instantané des compteurs), sinon tout serait revalidé d'un coup.
+        -- L'XP déjà gagnée est conservée. Les succès « Niveau X » restent acquis : le niveau ne se refait pas.
+        d.ach_version = 2
+        local streak = n(d.streak)
+        if d.last_read_date ~= today() and d.last_read_date ~= yesterday() then streak = 0 end
+        d.ach_base = {
+            pages = n(d.pages), chapters = n(d.chapters), titles = count_true(d.seen, true),
+            total_minutes = math.floor(n(d.total_seconds) / 60),
+            novels_done = n(d.novels_done), novels_fast = n(d.novels_fast),
+        }
+        d.ach_best_streak, d.ach_best_day, d.ach_best_week = streak, 0, 0
+        if type(d.claimed) == "table" then
+            for k in pairs(d.claimed) do
+                local id = tostring(k):match("^A|(.+)$")
+                if id and id ~= "a_lv4" and id ~= "m_lv12" then d.claimed[k] = nil end
+            end
+        end
         rolled = true
     end
     if RandomQuests.ensure(d) then rolled = true end
@@ -101,8 +128,20 @@ local function counters(d)
     local best = 0
     for _, c in pairs(d.daily_titles or {}) do if n(c) > best then best = n(c) end end
     local extra = {}
+    -- Compteurs propres aux succès : ils repartent de l'instantané pris à la remise à zéro (d.ach_base).
+    local base = type(d.ach_base) == "table" and d.ach_base or {}
+    local function rel(cur, key) return math.max(0, cur - n(base[key])) end
+    local ach = {
+        pages = rel(n(d.pages), "pages"), chapters = rel(n(d.chapters), "chapters"),
+        titles = rel(count_true(d.seen, true), "titles"),
+        total_minutes = rel(math.floor(n(d.total_seconds) / 60), "total_minutes"),
+        novels_done = rel(n(d.novels_done), "novels_done"), novels_fast = rel(n(d.novels_fast), "novels_fast"),
+        best_streak = math.max(n(d.ach_best_streak), streak),
+        best_day_chapters = math.max(n(d.ach_best_day), n(d.daily_chapters)),
+        best_week_chapters = math.max(n(d.ach_best_week), n(d.weekly_chapters)),
+    }
     return {
-        extra = extra,
+        extra = extra, ach = ach,
         novels_done = n(d.novels_done), novels_fast = n(d.novels_fast),
         best_day_chapters = math.max(n(d.best_day_chapters), n(d.daily_chapters)),
         best_week_chapters = math.max(n(d.best_week_chapters), n(d.weekly_chapters)),
@@ -133,6 +172,30 @@ end
 local function lvl(v) return math.max(1, math.floor(n(v))) end
 local function s(k) return k > 1 and "s" or "" end
 
+-- XP des quêtes selon le niveau (v1.8). Les récompenses sont fixes (25 à 500 XP) alors que le coût d'un
+-- niveau grandit sans fin (3 550 XP au niveau 45) : une journée complète de quêtes (2 700 XP) valait
+-- presque un niveau entier. Jusqu'au niveau 20 rien ne change ; ensuite la récompense baisse
+-- progressivement jusqu'à 20 % de sa valeur au niveau 40 et au-delà. Le niveau pris en compte est
+-- figé au début du jour / de la semaine / du mois, comme les objectifs.
+-- Objectifs des quêtes du mois : fixes jusqu'au niveau 20, puis +4 % par niveau (×2 au niveau 45, ×2 maximum).
+-- « Jours de lecture » ne grandit pas : 25 jours sur un mois de 28 à 31 jours, c'est déjà le maximum raisonnable.
+local function long_goal(goal, metric, level)
+    local L = lvl(level)
+    if L <= 20 or metric == "monthly_days" then return goal end
+    local x = math.floor(goal * math.min(2, 1 + 0.04 * (L - 20)) + 0.5)
+    if x >= 25 then x = 5 * math.floor(x / 5 + 0.5) end
+    return math.max(goal, x)
+end
+-- Dégressivité désactivée (plancher à 100 %) : avec les multiplicateurs, les quêtes gardent toute leur valeur.
+local QUEST_XP_FROM, QUEST_XP_TO, QUEST_XP_FLOOR = 20, 40, 1.0
+local function quest_xp(xp, level)
+    local L = lvl(level)
+    xp = xp * QUEST_XP_MULT
+    if L <= QUEST_XP_FROM or QUEST_XP_FLOOR >= 1 then return xp end
+    local f = math.max(QUEST_XP_FLOOR, 1 - (1 - QUEST_XP_FLOOR) * (L - QUEST_XP_FROM) / (QUEST_XP_TO - QUEST_XP_FROM))
+    return math.max(5, 5 * math.floor(xp * f / 5 + 0.5))
+end
+
 -- Quêtes « Long terme » : 20 objectifs qui se renouvellent CHAQUE MOIS (progression remise à zéro
 -- au changement de mois, XP de nouveau gagnable). Paliers fixes, indépendants du niveau.
 -- { id, icône, titre (catégorie), description (modèle), XP, compteur, objectif, nombre affiché }
@@ -160,7 +223,8 @@ local LONG = {
 }
 
 -- ── Succès ──────────────────────────────────────────────────────────────────
--- Faciles, Moyens et Difficiles rapportent de l'XP (les Difficiles beaucoup). Titres et descriptions sont
+-- Faciles, Moyens et Difficiles rapportent de l'XP. Les Difficiles valaient 1 500 à 4 000 XP, soit un
+-- niveau entier (≈ 3 550 XP) pour les joueurs de niveau 45+ : ramenés à 400-1 000 XP (v1.8). Titres et descriptions sont
 -- des modèles traduisibles : « %d » reçoit le nombre affiché (par défaut l'objectif).
 -- { id, niveau, icône, titre, description, XP, compteur, objectif, nombre affiché }
 local ACH = {
@@ -186,16 +250,16 @@ local ACH = {
     { "m_t25",  "medium", "star",   "%d histoires",          "Lire %d titres différents",   400, "titles",        25 },
     { "m_s14",  "medium", "flame",  "%d jours de suite",     "Lire %d jours d'affilée",     300, "best_streak",   14 },
 
-    { "h_novel7",  "hard", "flame", "Novel en une semaine",  "Finir un novel complet (20 chapitres min.) en 7 jours", 2000, "novels_fast", 1 },
-    { "h_novel7x3","hard", "flame", "Dévoreur de novels",    "Finir %d novels complets, chacun en 7 jours max",       4000, "novels_fast", 3 },
-    { "h_novel10", "hard", "book",  "Bibliothécaire",        "Finir %d novels complets",                              4000, "novels_done", 10 },
-    { "h_day50",   "hard", "doc",   "Journée infernale",     "%d chapitres terminés en un jour",                      2000, "best_day_chapters", 50 },
-    { "h_week100", "hard", "doc",   "Sprint de 100 chapitres","%d chapitres terminés en une semaine",                 1500, "best_week_chapters", 100 },
-    { "h_streak60","hard", "flame", "%d jours de suite",     "Lire %d jours d'affilée",                               3000, "best_streak", 60 },
-    { "h_h100",    "hard", "clock", "%d heures de lecture",  "Lire %d heures au total",                               3000, "total_minutes", 6000, 100 },
-    { "h_c1000",   "hard", "doc",   "%d chapitres",          "Terminer %d chapitres",                                 4000, "chapters", 1000 },
-    { "h_p10000",  "hard", "book",  "%d pages",              "Valider %d pages",                                      4000, "pages", 10000 },
-    { "h_t100",    "hard", "star",  "%d histoires",          "Lire %d titres différents",                             3500, "titles", 100 },
+    { "h_novel7",  "hard", "flame", "Novel en une semaine",  "Finir un novel complet (20 chapitres min.) en 7 jours", 500, "novels_fast", 1 },
+    { "h_novel7x3","hard", "flame", "Dévoreur de novels",    "Finir %d novels complets, chacun en 7 jours max",       1000, "novels_fast", 8 },
+    { "h_novel10", "hard", "book",  "Bibliothécaire",        "Finir %d novels complets",                              1000, "novels_done", 25 },
+    { "h_day50",   "hard", "doc",   "Journée infernale",     "%d chapitres terminés en un jour",                      500, "best_day_chapters", 125 },
+    { "h_week100", "hard", "doc",   "Sprint de 100 chapitres","%d chapitres terminés en une semaine",                 400, "best_week_chapters", 100 },
+    { "h_streak60","hard", "flame", "%d jours de suite",     "Lire %d jours d'affilée",                               750, "best_streak", 150 },
+    { "h_h100",    "hard", "clock", "%d heures de lecture",  "Lire %d heures au total",                               750, "total_minutes", 15000, 250 },
+    { "h_c1000",   "hard", "doc",   "%d chapitres",          "Terminer %d chapitres",                                 1000, "chapters", 2500 },
+    { "h_p10000",  "hard", "book",  "%d pages",              "Valider %d pages",                                      1000, "pages", 25000 },
+    { "h_t100",    "hard", "star",  "%d histoires",          "Lire %d titres différents",                             900, "titles", 250 },
 }
 
 -- Traduit un modèle puis y insère le nombre (« %d »), s'il y en a un.
@@ -215,20 +279,24 @@ local function defs(c, dlev, wlev, seed)
 
     -- 4 quêtes par période, tirées dans des familles variées ; tirage figé jusqu'au renouvellement.
     local daily, weekly = RandomQuests.build(c, dlev, wlev, seed)
+    for _, x in ipairs(daily) do x.xp = quest_xp(x.xp, dlev) end
+    for _, x in ipairs(weekly) do x.xp = quest_xp(x.xp, wlev) end
+    local mlev = lvl(type(seed) == "table" and seed.month_level or dlev)
 
     local long = {}
     local rank_in = {}
     for _, m in ipairs(LONG) do
         rank_in[m[3]] = (rank_in[m[3]] or 0) + 1
-        local num = m[8] or m[7]
+        local goal = long_goal(m[7], m[6], mlev)
+        local num = m[8] and math.floor(goal / 60 + 0.5) or goal   -- m[8] : affichage en heures (objectif en minutes)
         long[#long + 1] = q("long", m[1], m[2], T(m[3]) .. " " .. (ROMAN[rank_in[m[3]]] or tostring(rank_in[m[3]])),
-            tpl(m[4], num), m[5], c[m[6]], m[7])
+            tpl(m[4], num), quest_xp(m[5], mlev), c[m[6]], goal)
     end
     local achv = { easy = {}, medium = {}, hard = {} }
     for _, m in ipairs(ACH) do
       do
         local num = m[9] or m[8]
-        local a = q("achv", m[1], m[3], tpl(m[4], num), tpl(m[5], num), m[6], (c[m[7]] or c.extra[m[7]] or 0), m[8])
+        local a = q("achv", m[1], m[3], tpl(m[4], num), tpl(m[5], num), m[6] * QUEST_XP_MULT, ((c.ach and c.ach[m[7]]) or c[m[7]] or c.extra[m[7]] or 0), m[8])
         a.tier, a.novel, a.badge = m[2], nil, false
         achv[m[2]][#achv[m[2]] + 1] = a
       end
@@ -356,6 +424,7 @@ function Quests.track(ctx, page, completed, total, kind)
             d.monthly_days = n(d.monthly_days) + 1
         end
         d.best_streak = math.max(n(d.best_streak), n(d.streak))
+        d.ach_best_streak = math.max(n(d.ach_best_streak), n(d.streak))
     end
 
     -- Chapitre terminé : compté une seule fois par chapitre (d.counted), soit en ARRIVANT sur sa dernière page
@@ -372,6 +441,8 @@ function Quests.track(ctx, page, completed, total, kind)
         d.monthly_chapters = n(d.monthly_chapters) + 1
         d.best_day_chapters = math.max(n(d.best_day_chapters), d.daily_chapters)
         d.best_week_chapters = math.max(n(d.best_week_chapters), d.weekly_chapters)
+        d.ach_best_day = math.max(n(d.ach_best_day), d.daily_chapters)
+        d.ach_best_week = math.max(n(d.ach_best_week), d.weekly_chapters)
         d.counted_n = n(d.counted_n) + 1
         if d.counted_n > 6000 then d.counted, d.counted_n = { [key] = true }, 1 end   -- garde-fou de taille
         -- Suivi par novel : un novel est « complet » quand 100 % de ses chapitres (20 minimum) sont terminés ;

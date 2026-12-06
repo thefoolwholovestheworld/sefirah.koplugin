@@ -3,6 +3,7 @@
 ## Français
 
 ### Nouveautés
+- **XP ×10** : toute l'XP est multipliée par 10 pour progresser bien plus vite. Lecture : 50 XP par page et 200 par chapitre (mangas : 20 et 100). Quêtes du jour, de la semaine et du mois : 250 à 5 000 XP. Succès : ×10 aussi. La courbe des niveaux ne change pas (250 XP, puis +75 par palier). Les limites anti-triche du serveur sont multipliées par 10.
 - **Royal Road : commentaires des chapitres** : le panneau affiche enfin les commentaires (10 par page, bouton « Charger plus »). Glisser à gauche/droite change de page, glisser vers le bas ferme le panneau.
 - **Royal Road : réponses (fils de discussion)** : les réponses s'affichent sous chaque commentaire, avec un décalage visuel (3 niveaux max). Nouveau réglage « Réponses aux commentaires » : toutes, les 3 premières ou aucune.
 - **Symbole de téléchargement** : les chapitres téléchargés sont précédés d'un « ↓ » dans la liste, pour voir d'un coup d'œil ceux disponibles hors ligne. Les chapitres exportés en EPUB gardent leur « ⇩ ».
@@ -17,6 +18,8 @@
 - **Filtre de langue** : « Multilingue » devient une catégorie à part (en fin de liste). Les sources multilingues n'apparaissent plus dans chaque langue, seulement quand « Multilingue » est coché.
 - **Lectures récentes** : les œuvres lues sans être en bibliothèque apparaissent dans un historique séparé, sans être ajoutées à la Bibliothèque. Sur ta fiche de profil, tu choisis d'afficher tes lectures récentes ou tes livres favoris (Paramètres › Livres du profil). Le profil des autres joueurs montre aussi leurs lectures récentes.
 - **Classement** : 10 joueurs par page (glisser pour changer de page), ouverture plus rapide.
+- **Succès rééquilibrés et remis à zéro** : les succès « Difficiles » rapportent désormais 4 000 à 10 000 XP (après le ×10 ci-dessus). Tous les succès (sauf « Niveau 4 » et « Niveau 12 ») sont remis à zéro et peuvent être refaits : leur progression repart de cette mise à jour. L'XP déjà gagnée est conservée. Les objectifs des succès Difficiles sont aussi relevés (par exemple 2 500 chapitres au lieu de 1 000).
+- **Quêtes rééquilibrées** : les objectifs grandissent beaucoup plus longtemps (ils s'arrêtaient au niveau 20), y compris ceux des quêtes du mois (jusqu'à ×2). L'XP des quêtes ne diminue pas avec le niveau.
 - **Écran Téléchargements** : onglets Romans / Manga, réglages de téléchargement dans le menu ⋮, ouverture directe sur la page du dernier téléchargement. Il a sa propre entrée dans l'onglet Plus, séparée de « Paramètres ».
 
 ### Corrections
@@ -29,13 +32,12 @@
 - **Wi-Fi** : une action volontaire (ajout manuel, « Réessayer », « Reprendre ») hors ligne propose d'activer le Wi-Fi. La reprise automatique et le téléchargement d'avance ne le rallument jamais d'eux-mêmes.
 - **EPUB exportés** : à la fermeture d'un EPUB exporté par Sefirah, le chapitre atteint est de nouveau reporté dans le plugin (reprise de lecture).
 - **Bibliothèque après une mise à jour** : romans et mangas ne se retrouvent plus mélangés sur une seule page quand les sources ne sont pas encore réinstallées (le type est lu dans le catalogue gardé en mémoire, puis mémorisé pour chaque œuvre).
-- **Version affichée** : l'écran « À propos » indiquait encore 1.7.
-- **Installation d'une source** : si le dossier `extensions` manque, il est recréé au lieu d'afficher « Écriture impossible dans le dossier extensions ».
 - **Photo de profil** : ouverture de la fiche de profil plus rapide.
 
 ## English
 
 ### New
+- **XP ×10**: all XP is multiplied by 10 for much faster progression. Reading: 50 XP per page and 200 per chapter (manga: 20 and 100). Daily, weekly and monthly quests: 250 to 5,000 XP. Achievements: ×10 too. The level curve is unchanged (250 XP, then +75 per tier). The server's anti-cheat limits are multiplied by 10.
 - **Royal Road: chapter comments**: the panel now shows comments (10 per page, "Load more" button). Swipe left/right to change page, swipe down to close.
 - **Royal Road: replies (threads)**: replies appear under each comment, indented (3 levels max). New "Comment replies" setting: all, first 3, or none.
 - **Download symbol**: downloaded chapters are prefixed with "↓" in the chapter list, so you can see at a glance which ones are available offline. Chapters exported to EPUB keep their "⇩".
@@ -50,6 +52,8 @@
 - **Language filter**: "Multilingual" is now a category of its own (last in the list). Multilingual sources no longer show up under every language, only when "Multilingual" is checked.
 - **Recent reads**: works read without being in your library appear in a separate history, without being added to the Library. On your profile card you choose to show your recent reads or your favorite books (Settings › Profile books). Other players' profiles also show their recent reads.
 - **Ranking**: 10 players per page (swipe to change page), faster to open.
+- **Achievements rebalanced and reset**: "Hard" achievements now give 4,000 to 10,000 XP (after the ×10 above). All achievements (except "Level 4" and "Level 12") are reset and can be done again: their progress restarts from this update. XP you already earned is kept. The targets of the Hard achievements are also raised (for example 2,500 chapters instead of 1,000).
+- **Quests rebalanced**: goals keep growing much longer (they stopped at level 20), including monthly quests (up to ×2). Quest XP no longer decreases with level.
 - **Downloads screen**: Novels / Manga tabs, download settings in the ⋮ menu, opens directly on the page of the latest download. It has its own entry in the More tab, separate from "Settings".
 
 ### Fixes
@@ -62,8 +66,6 @@
 - **Wi-Fi**: a deliberate action (manual add, "Retry", "Resume") while offline offers to turn Wi-Fi on. Auto-resume and read-ahead downloads never turn it on by themselves.
 - **Exported EPUBs**: when you close an EPUB exported by Sefirah, the chapter you reached is reported back to the plugin again (reading resume).
 - **Library after an update**: novels and manga no longer end up mixed on a single page while sources are not reinstalled yet (the type is read from the cached catalogue, then remembered for each title).
-- **Displayed version**: the About screen still said 1.7.
-- **Installing a source**: if the `extensions` folder is missing it is now recreated, instead of showing "Cannot write to the extensions folder".
 - **Profile picture**: the profile screen opens faster.
 
 ---
