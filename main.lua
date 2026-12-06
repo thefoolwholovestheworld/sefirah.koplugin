@@ -3,7 +3,7 @@
 -- Sefirah is a FORK of Mythos by unitreign (GPL-3.0), modified by thefoolwholovestheworld.
 
 -- Sefirah — point d'entrée principal du plugin.
-_G.SEFIRAH_VERSION = "1.7"
+_G.SEFIRAH_VERSION = "1.8"
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local UIManager       = require("ui/uimanager")
@@ -255,11 +255,6 @@ function Sefirah:onSuspend()
     flush_all()
 end
 
--- Un EPUB exporté par Sefirah se ferme dans KOReader : le chapitre atteint est reporté
--- dans le plugin (progression par chapitre, reprise de lecture).
-function Sefirah:onCloseDocument()
-    pcall(function() require("core.epubsync").pull(self.ui) end)
-end
 function Sefirah:onResume()
     local shown
     pcall(function() shown = require("ui.main_widget").isPanelShown() end)
@@ -268,7 +263,13 @@ end
 function Sefirah:onExit() flush_all() end
 function Sefirah:onClose() flush_all() end
 
+-- Fermeture d'un document (une seule définition : une 2e écraserait la 1re).
+-- 1) EPUB exporté par Sefirah : le chapitre atteint est reporté dans le plugin
+--    (progression par chapitre, reprise de lecture) ; sans effet pour les autres documents.
+-- 2) Écritures différées forcées, après le report ci-dessus pour qu'il soit enregistré.
+-- 3) CBZ ouvert par Sefirah : enregistre la progression.
 function Sefirah:onCloseDocument()
+    pcall(function() require("core.epubsync").pull(self.ui) end)
     flush_all()
     pcall(function()
         local ui  = self.ui

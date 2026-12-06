@@ -61,7 +61,9 @@ local API_ERRORS = {
     banned             = "Ce compte a été bloqué par le serveur.",
     not_found          = "Le serveur n'est pas à jour : redéploie worker.js pour activer les amis.",
 }
+local posts = 0   -- nombre de requêtes POST émises (sert à savoir si une synchro a vraiment envoyé quelque chose)
 local function request(method, path, payload, root_override)
+    if method == "POST" then posts = posts + 1 end
     local root = root_override or base_url()
     if root == "" then return nil, T("Configure d'abord l'URL du serveur.") end
     if not root:match("^https?://") then return nil, T("L'URL doit commencer par https:// ou http://.") end
@@ -214,8 +216,23 @@ local function stats_snapshot()
         local okw, wv = pcall(function() return require("core.stats").wpm() end)
         if okw and type(wv) == "table" then s.wpm = wv.week or wv.total end
     end
+    -- Lectures récentes (4 max : titre + chemin + couverture) pour la fiche de profil des autres joueurs.
+    local recent_sig = ""
+    if Settings:get("leaderboard_share_recent") ~= false then
+        local okr, list = pcall(function() return require("core.history").profileList(4) end)
+        if okr and type(list) == "table" and #list > 0 then
+            s.recent = {}
+            s.books_mode = require("core.history").profileMode()
+            for _, n in ipairs(list) do
+                local cover = type(n.cover) == "string" and #n.cover <= 400 and n.cover or nil
+                s.recent[#s.recent + 1] = { title = tostring(n.title or ""):sub(1, 80),
+                    source_id = tostring(n.source_id), path = tostring(n.path):sub(1, 300), cover = cover }
+                recent_sig = recent_sig .. (s.books_mode or "") .. tostring(n.source_id) .. "|" .. tostring(n.path) .. ";"
+            end
+        end
+    end
     snap.stats = s
-    snap.sig = string.format("1:%d:%d:%d:%d", s.pages or 0, s.chapters or 0, s.streak or 0, s.wpm or 0)
+    snap.sig = string.format("2:%d:%d:%d:%d:%s", s.pages or 0, s.chapters or 0, s.streak or 0, s.wpm or 0, recent_sig)
     return snap
 end
 -- À envoyer ? Oui si le réglage ou les chiffres ont changé (au plus toutes les 10 min pour les chiffres).
@@ -371,9 +388,37 @@ function Leaderboard.sync()
     return true
 end
 
-function Leaderboard.refresh(period)
+-- Télécharge le classement SANS rien envoyer.
+local function fetch_board(period)
+    local path = "/api/leaderboard?limit=20" .. (period == "weekly" and "&period=weekly" or "")
+    local res, fetch_err = request("GET", path, nil)
+    if not res then cache.error = fetch_err; return false, fetch_err end
+    cache.players = type(res.players) == "table" and res.players or (type(res.leaderboard) == "table" and res.leaderboard or {})
+    cache.error = nil
+    return true
+end
+
+-- Œuvres populaires : la liste change lentement, on ne la retélécharge qu'au plus toutes les 5 min
+-- (sauf actualisation manuelle).
+local function fetch_works(force)
+    local now = os.time()
+    if not force and cache.works_at and now - cache.works_at < 300 then return end
+    local popular = request("GET", "/api/works/popular?period=week&limit=10", nil)
+    if popular and type(popular.works) == "table" then
+        cache.works, cache.works_at = popular.works, now
+    elseif force then
+        cache.works = {}
+    end
+end
+
+local function norm_period(period)
     period = period or cache.period or "general"
-    period = (period == "weekly") and "weekly" or "general"
+    return (period == "weekly") and "weekly" or "general"
+end
+
+-- Actualisation complète et bloquante (bouton « Actualiser », nouveau pseudo) : envoie d'abord, puis lit.
+function Leaderboard.refresh(period)
+    period = norm_period(period)
     cache.period = period
     local pok, _pres, perr, pcode = pcall(sync_profile)
     if pok and pcode == "username_taken" then return false, perr end
@@ -384,16 +429,54 @@ function Leaderboard.refresh(period)
         return false, err
     end
     local works_ok, works_err = sync_work_events()
-    local path = "/api/leaderboard?limit=20" .. (period == "weekly" and "&period=weekly" or "")
-    local res, fetch_err = request("GET", path, nil)
-    if not res then cache.error = fetch_err; return false, fetch_err end
-    cache.players = type(res.players) == "table" and res.players or (type(res.leaderboard) == "table" and res.leaderboard or {})
-    local popular = request("GET", "/api/works/popular?period=week&limit=10", nil)
-    cache.works = popular and type(popular.works) == "table" and popular.works or {}
-    cache.error = nil
+    local fok, fetch_err = fetch_board(period)
+    if not fok then return false, fetch_err end
+    fetch_works(true)
     cache.last_try = os.time()
     if not works_ok and works_err then cache.sync_error = works_err end
     return true
+end
+
+-- Chemin RAPIDE (ouverture de l'onglet / changement de sous-onglet) : une seule requête avant l'affichage.
+-- L'envoi des XP / stats / pseudo se fait ensuite, en arrière-plan (voir schedule_sync).
+function Leaderboard.refreshFast(period)
+    period = norm_period(period)
+    cache.period = period
+    if trim(Settings:get("leaderboard_username")) == "" then
+        cache.players, cache.error = {}, T("Choisis d'abord un pseudo public.")
+        return false, cache.error
+    end
+    if base_url() == "" then
+        cache.players, cache.error = {}, T("Configure d'abord l'URL du serveur.")
+        return false, cache.error
+    end
+    local ok, err = fetch_board(period)
+    if not ok then return false, err end
+    fetch_works(false)
+    cache.last_try = os.time()
+    return true
+end
+
+-- Envoi différé (APRÈS l'affichage du classement). Sans rien en attente, aucune requête n'est émise ;
+-- si quelque chose a été envoyé, on relit le classement une fois pour afficher les chiffres à jour.
+local function schedule_sync(period, redraw)
+    if cache.syncing or not wifi_up() then return end
+    cache.syncing = true
+    UIManager:scheduleIn(0.5, function()
+        local before = posts
+        local pok, _a, perr, pcode = pcall(sync_profile)
+        if pok and pcode == "username_taken" and perr then msg(perr, 6) end
+        local sok, _b, serr, scode = pcall(Leaderboard.sync)
+        if sok and scode == "username_taken" and serr then msg(serr, 6) end
+        pcall(sync_work_events)
+        if posts ~= before then
+            pcall(fetch_board, period)
+            pcall(fetch_works, false)
+            cache.last_try = os.time()
+            if redraw then pcall(redraw) end
+        end
+        cache.syncing = false
+    end)
 end
 
 -- Accès lecture pour l'écran ui/progress.lua.
@@ -469,10 +552,11 @@ function Leaderboard.autoRefresh(redraw)
     if not wifi_up() then return end
     cache.busy = true
     UIManager:scheduleIn(0.3, function()
-        pcall(Leaderboard.refresh)
+        pcall(Leaderboard.refreshFast)
         cache.busy = false
         cache.last_try = os.time()
         if redraw then pcall(redraw) end
+        schedule_sync(cache.period, redraw)
     end)
 end
 
@@ -483,9 +567,10 @@ function Leaderboard.refreshAsync(period, redraw)
     if cache.busy or not wifi_up() then return end
     cache.busy = true
     UIManager:scheduleIn(0.2, function()
-        pcall(Leaderboard.refresh, cache.period)
+        pcall(Leaderboard.refreshFast, cache.period)
         cache.busy = false
         if redraw then pcall(redraw) end
+        schedule_sync(cache.period, redraw)
     end)
 end
 

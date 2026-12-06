@@ -12,6 +12,9 @@ local DEFAULTS = {
     leaderboard_username = "",
     leaderboard_player_id = "",
     leaderboard_player_token = "",
+    -- Fiche de profil (page Classement) : quels livres montrer sous les stats.
+    -- "" = pas encore choisi (une fenêtre le demande), "recent" ou "favorites".
+    profile_books_mode = "",
     -- Langue du plugin : "auto" (suit KOReader) ou un code de locales/ (fr, en, de…).
     plugin_language = "auto",
     -- Mode nuit de tout le plugin (cf. core/night.lua).
@@ -21,6 +24,16 @@ local DEFAULTS = {
     covers_library  = true,
     covers_browse   = true,
     covers_detail   = true,
+    -- Taille de la grille de couvertures (Bibliothèque + Parcourir) : colonnes 2-4, rangées 1-4.
+    grid_cols       = 3,
+    grid_rows       = 2,
+    -- Mode liste (Bibliothèque / Parcourir) : une ligne par œuvre avec miniature de couverture,
+    -- au lieu de la grille. Sans effet quand les couvertures de la page sont désactivées
+    -- (la page s'affiche alors déjà en liste texte).
+    library_list_mode = false,
+    browse_list_mode  = false,
+    -- Indicateur « Page N / M » (barre ‹ N/M ›) sous la liste/grille.
+    page_indicator  = false,   -- désactivé : la barre « Page N » repoussait la barre Bibliothèque/Parcourir/Sources/Plus hors écran
     extension_settings = {},
     -- Sources installées par l'utilisateur (onglet Sources). Une source non
     -- installée n'apparaît pas dans Parcourir. Vide par défaut.
@@ -51,6 +64,9 @@ local DEFAULTS = {
     -- Téléchargement des commentaires paragraphe par paragraphe avec chaque
     -- chapitre (consultables hors ligne). Beaucoup plus lent : désactivé par défaut.
     offline_comments = false,
+    -- Panneau de commentaires de chapitre : réponses affichées sous chaque
+    -- commentaire de premier niveau. "all" | "3" (3 premières) | "none".
+    chapter_replies = "all",
     -- Manga (étapes 9-11/17) : espace max occupé par les CBZ téléchargés
     -- (en Mo, 0 = illimité) et qualité d'origine des pages.
     manga_max_mb = 1000,
@@ -79,6 +95,11 @@ local DEFAULTS = {
     dl_ahead      = 3,
     dl_autoresume = true,
     dl_notify     = true,
+    -- dl_gentle : pendant qu'un lecteur est ouvert, les téléchargements de mangas se font
+    -- à basse priorité, moins d'images en même temps et avec une pause entre deux chapitres.
+    dl_gentle     = true,
+    -- brightness_swipe : glisser le long d'un bord des lecteurs (roman et manga) règle la luminosité.
+    brightness_swipe = true,
     -- Lecteur de roman : les deux gros boutons « Chap. précédent / suivant » en bas.
     -- reader_nav_asked : la question posée à la 1re ouverture du lecteur a déjà reçu une réponse.
     reader_nav_buttons = true,

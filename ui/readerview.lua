@@ -46,6 +46,7 @@ local DB       = require("core.db")
 local Stats    = require("core.stats")  -- alimente les statistiques générales de KOReader
 local Avatars  = require("core.avatars")
 local Emoji    = require("core.emoji")
+local Threads  = require("core.reviewthreads")
 local P        = require("ui.panel")
 local Settings = require("sefirah_settings")
 
@@ -1895,6 +1896,10 @@ local function open_index(index, resume, force_flash)
         -- Fix : écrire ces 2 champs directement sur le TextBoxWidget interne,
         -- puis le forcer à se relayouter — même pattern que
         -- TextBoxWidget:unfocus()/:focus() dans le vrai KOReader (free()+init()).
+        -- Boutons physiques : ScrollTextWidget défile seul, sans jamais passer au chapitre
+        -- suivant. On coupe ses propres touches ; le panneau appelle ReaderView.nextPage()/
+        -- prevPage() (défilement puis changement de chapitre).
+        pcall(function() _scroll_w.key_events = {}; _scroll_w._key_events = {} end)
         _scroll_w.text_widget.line_height = line_spacing()
         _scroll_w.text_widget.bgcolor     = bg_color()
         _scroll_w.text_widget:free()
@@ -1982,8 +1987,15 @@ local function open_index(index, resume, force_flash)
                 swipe_close_callback = close_plugin_from_swipe,
                 partial = true,
                 nav = _nav,
+                brightness_swipe = true,
             }
             UIManager:show(_panel)
+        end
+        _panel.reading = true
+        _panel.on_page_key = function(dir)
+            if not _panel or not _panel.reading then return false end
+            if dir > 0 then ReaderView.nextPage() else ReaderView.prevPage() end
+            return true
         end
 
         -- Requis par ScrollTextWidget:updateScrollBar() — sans ça, ça plante
@@ -2065,6 +2077,24 @@ local function open_index(index, resume, force_flash)
         -- varargs — ça marche donc que l'appel soit (self, ges) ou
         -- (self, arg, ges)). Si aucun n'en a, on ignore le tap au lieu de
         -- deviner un côté par défaut (l'ancien fallback masquait le bug).
+        -- Le ScrollTextWidget de KOReader consomme lui-même les glissements verticaux (il fait
+        -- défiler le texte) : ils n'atteignent donc jamais le panneau. On les intercepte ici
+        -- quand ils longent un bord (luminosité / chaleur), sinon on laisse faire KOReader.
+        local _orig_scroll_text = _scroll_w.onScrollText
+        _scroll_w.onScrollText = function(self, ...)
+            local ges
+            for i = 1, select("#", ...) do
+                local a = select(i, ...)
+                if type(a) == "table" and a.pos then ges = a; break end
+            end
+            if ges then
+                local ok_b, Brightness = pcall(require, "core.brightness")
+                if ok_b and Brightness.handleSwipe(ges) then return true end
+            end
+            if _orig_scroll_text then return _orig_scroll_text(self, ...) end
+            return false
+        end
+
         _scroll_w.onTapScrollText = function(self, ...)
             local ges
             for i = 1, select("#", ...) do
@@ -2715,6 +2745,7 @@ end
 
 function ReaderView.openSettings(force_flash)
     if not _panel then return end
+    _panel.reading = false
     _panel:swapBody(build_settings_body(), close_all, force_flash and "flash" or true, nil)
 end
 
@@ -2761,6 +2792,9 @@ function ReaderView.open(ctx, start_index)
     _gestures_wired = false
     -- Horodate la dernière lecture pour le tri "Lu récemment" de la Bibliothèque.
     DB.update(ctx.source_id, ctx.novel.path or "", { last_read_at = os.time() })
+    -- Œuvre hors bibliothèque : DB.update n'a rien fait, on la note dans
+    -- l'historique séparé (sans l'ajouter à la bibliothèque).
+    pcall(function() require("core.history").touch(ctx.source_id, ctx.novel) end)
     local idx = start_index or 1
     local resume = nil
     if ctx.chapters[idx] then
@@ -2963,7 +2997,12 @@ function FloatPanel:init()
         self.body,
     }
     if Device:hasKeys() then
-        self.key_events = { Close = { { Device.input.group.Back } } }
+        local g = Device.input and Device.input.group or {}
+        self.key_events = {
+            Close       = { { Device.input.group.Back } },
+            PageKeyNext = { { g.PgFwd  or { "RPgFwd",  "LPgFwd"  } } },
+            PageKeyPrev = { { g.PgBack or { "RPgBack", "LPgBack" } } },
+        }
     end
     -- Glisser gauche/droite pour tourner les pages de commentaires (mêmes
     -- directions que le reste du plugin, cf. FullScreenPanel:onSwipe dans
@@ -2990,6 +3029,16 @@ function FloatPanel:onSwipe(_, ges)
         return true
     end
     return false
+end
+
+function FloatPanel:onPageKeyNext()
+    if self.on_swipe_next then self.on_swipe_next(); return true end
+    return true  -- avale la touche : ne pas faire défiler le texte caché dessous
+end
+
+function FloatPanel:onPageKeyPrev()
+    if self.on_swipe_prev then self.on_swipe_prev(); return true end
+    return true
 end
 
 function FloatPanel:onClose()
@@ -3028,6 +3077,12 @@ end
 -- l'afficher en entier (show_full_comment_text), exactement comme un avis.
 local function build_comment_item_rows(c, popup_w, comment_trunc)
     local author    = c.author or T("Anonyme")
+    -- Réponses (c.depth > 0, cf. Threads.flatten) : décalage vers la droite,
+    -- plafonné à 3 niveaux et 15 % de la largeur pour rester lisible sur les
+    -- petits écrans (même règle que build_review_item_rows dans ui/detail.lua).
+    local depth     = math.max(0, tonumber(c.depth) or 0)
+    local indent    = math.min(Screen:scaleBySize(18) * math.min(depth, 3), math.floor(popup_w * 0.15))
+    local width     = popup_w - indent
     local avatar_bb = Avatars.getCached(c.avatar, P.SOURCE_ICON)
     local date_str  = format_comment_date(c.date)
     c.content       = Emoji.sanitize(c.content or "")
@@ -3036,14 +3091,24 @@ local function build_comment_item_rows(c, popup_w, comment_trunc)
 
     local rows = {}
     table.insert(rows, P.makeSourceRow(author, date_str, {
-        icon_bb = avatar_bb,
-        width   = popup_w,
+        icon_bb   = avatar_bb,
+        width     = width,
+        -- Score du commentaire (ex. Royal Road « Rep (86) »), s'il est fourni.
+        mandatory = (c.score ~= nil) and ("Rep " .. tostring(c.score)) or nil,
     }))
     if content ~= "" then
         table.insert(rows, P.makeTextBlock(content, comment_trunc, {
-            width    = popup_w,
+            width    = width,
             callback = truncated and function() show_full_comment_text(author, c.content) end or nil,
         }))
+    end
+    if indent > 0 then
+        for i, row in ipairs(rows) do
+            rows[i] = FrameContainer:new{
+                bordersize = 0, padding = 0, padding_left = indent,
+                background = Blitbuffer.COLOR_WHITE, row,
+            }
+        end
     end
     return rows
 end
@@ -3245,6 +3310,45 @@ end
 -- tap explicite du bouton "Charger plus" — demandé tel quel.
 -- ---------------------------------------------------------------------
 
+-- Réglage « Réponses » du panneau de commentaires de chapitre :
+-- "all" (défaut) | "3" (3 premières réponses par commentaire) | "none".
+local function replies_limit()
+    local v = Settings:get("chapter_replies")
+    if v == "none" then return 0 end
+    if v == "3" then return 3 end
+    return math.huge
+end
+
+-- Aplatit les commentaires (champ optionnel `replies`, récursif) en une
+-- liste avec depth/parent_id, puis ne garde que `limit` réponses par
+-- commentaire de premier niveau. Les sources sans `replies` ressortent
+-- inchangées (profondeur 0).
+local function flatten_chapter_comments(comments, limit)
+    local flat = Threads.flatten(comments)
+    if limit == math.huge then return flat end
+    local out, kept = {}, 0
+    for _, c in ipairs(flat) do
+        if (c.depth or 0) == 0 then
+            kept = 0
+            out[#out + 1] = c
+        elseif kept < limit then
+            kept = kept + 1
+            out[#out + 1] = c
+        end
+    end
+    return out
+end
+
+-- URLs d'avatars à précharger : tous les commentaires AFFICHÉS, réponses
+-- comprises (avant, seuls ceux de premier niveau étaient préchargés).
+local function chapter_avatar_urls(comments)
+    local urls = {}
+    for _, c in ipairs(flatten_chapter_comments(comments, replies_limit())) do
+        if c.avatar and c.avatar ~= "" then urls[#urls + 1] = c.avatar end
+    end
+    return urls
+end
+
 -- state = { ext, path, source_id, comments, has_more, next_page, loading }
 local function show_chapter_comments_panel(state)
     local COMMENT_TRUNC = 110
@@ -3263,6 +3367,12 @@ local function show_chapter_comments_panel(state)
 
     local render -- forward decl : référencée par make_footer/make_title_bar
 
+    -- Pagination LOCALE (écrans) : les commentaires + réponses déjà chargés
+    -- sont rangés en pages qui tiennent à l'écran ; on tourne les pages en
+    -- glissant gauche/droite. « Charger plus » n'apparaît qu'en dernière page.
+    state.page = state.page or 1
+    local _pages_cache   -- { key, flat, pages } : évite de reconstruire tous les widgets à chaque page
+
     -- Retélécharge la page 1 en réseau (ignore le cache disque) puis
     -- ré-enregistre le résultat dedans — bouton "↺" de la barre de titre.
     -- Séparé de load_more (qui, lui, avance dans la pagination) : ici on
@@ -3271,6 +3381,8 @@ local function show_chapter_comments_panel(state)
         if state.loading then return end
         state.loading  = true
         state.comments = {}
+        state.page     = 1
+        _pages_cache   = nil
         render()
         Online.run(function()
             UIManager:scheduleIn(0, function()
@@ -3282,10 +3394,7 @@ local function show_chapter_comments_panel(state)
                     state.next_page = data.next_page or 2
                     pcall(DB.saveChapterCommentsCache, state.source_id, state.path,
                         state.comments, state.next_page, state.has_more)
-                    local avatar_urls = {}
-                    for _, c in ipairs(state.comments) do
-                        if c.avatar and c.avatar ~= "" then table.insert(avatar_urls, c.avatar) end
-                    end
+                    local avatar_urls = chapter_avatar_urls(state.comments)
                     if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
                 else
                     state.has_more = false
@@ -3339,12 +3448,12 @@ local function show_chapter_comments_panel(state)
                 local ok_page, data = pcall(state.ext.parseChapterComments, state.ext, state.path, state.next_page)
                 state.loading = false
                 if ok_page and data and data.comments and #data.comments > 0 then
-                    local avatar_urls = {}
                     for _, c in ipairs(data.comments) do
                         table.insert(state.comments, c)
-                        if c.avatar and c.avatar ~= "" then table.insert(avatar_urls, c.avatar) end
                     end
+                    local avatar_urls = chapter_avatar_urls(data.comments)
                     if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
+                    state.advance   = true   -- se place sur la page suivante (nouveaux commentaires)
                     state.has_more  = data.has_more or false
                     state.next_page = data.next_page or (state.next_page + 1)
                     pcall(DB.saveChapterCommentsCache, state.source_id, state.path,
@@ -3360,14 +3469,20 @@ local function show_chapter_comments_panel(state)
         end)
     end
 
-    local function make_footer()
+    local function make_footer(page, n_pages)
         local label, tappable
+        local pg = (n_pages > 1) and string.format("%d / %d", page, n_pages) or nil
         if state.loading then
             label = T("Chargement…")
-        elseif state.has_more then
+        elseif state.has_more and page >= n_pages then
             label, tappable = T("Charger plus"), true
+            if pg then label = label .. "  (" .. pg .. ")" end
         else
-            label = (#state.comments > 0) and T("Fin des commentaires") or ""
+            label = pg or ""
+            if page >= n_pages and #state.comments > 0 then
+                local e = T("Fin des commentaires")
+                label = (label ~= "") and (label .. "  ·  " .. e) or e
+            end
         end
         local content = FrameContainer:new{
             bordersize = 0,
@@ -3386,12 +3501,28 @@ local function show_chapter_comments_panel(state)
     end
 
     render = function()
+        local limit = replies_limit()
+        local key = #state.comments .. "/" .. tostring(limit)
+        if not _pages_cache or _pages_cache.key ~= key then
+            local flat = flatten_chapter_comments(state.comments, limit)
+            local budget = math.max(P.ROW_H, popup_h - title_bar_h - P.HAIRLINE - footer_h)
+            _pages_cache = {
+                key   = key,
+                flat  = flat,
+                pages = pack_comment_pages(flat, popup_w, COMMENT_TRUNC, budget),
+            }
+        end
+        local flat, pages = _pages_cache.flat, _pages_cache.pages
+        local n_pages = math.max(1, #pages)
+        if state.advance then state.advance = nil; state.page = state.page + 1 end
+        state.page = math.max(1, math.min(state.page, n_pages))
+
         local content_h = math.max(P.ROW_H, popup_h - title_bar_h - P.HAIRLINE - footer_h)
 
         local rows = {}
-        for i, c in ipairs(state.comments) do
-            if i > 1 then table.insert(rows, comment_separator(popup_w)) end
-            for _, r in ipairs(build_comment_item_rows(c, popup_w, COMMENT_TRUNC)) do
+        for pos, i in ipairs(pages[state.page] or {}) do
+            if pos > 1 then table.insert(rows, comment_separator(popup_w)) end
+            for _, r in ipairs(build_comment_item_rows(flat[i], popup_w, COMMENT_TRUNC)) do
                 table.insert(rows, r)
             end
         end
@@ -3417,11 +3548,28 @@ local function show_chapter_comments_panel(state)
                 make_title_bar(close_fn),
                 comment_separator(popup_w),
                 P.contentFrame(rows, content_h),
-                make_footer(),
+                make_footer(state.page, n_pages),
             },
             x = 0, y = 0, w = popup_w, h = popup_h,
             close_callback = function()
                 if _paragraph_popup == panel then _paragraph_popup = nil end
+            end,
+            -- Glisser gauche = page suivante (ou chargement de la suite en
+            -- dernière page), droite = page précédente.
+            on_swipe_next = function()
+                if state.loading then return end
+                if state.page < n_pages then
+                    state.page = state.page + 1
+                    render()
+                elseif state.has_more then
+                    load_more()
+                end
+            end,
+            on_swipe_prev = function()
+                if state.page > 1 then
+                    state.page = state.page - 1
+                    render()
+                end
             end,
         }
         _paragraph_popup = panel
@@ -3487,10 +3635,7 @@ function ReaderView.openChapterComments(chapter)
                 return
             end
 
-            local avatar_urls = {}
-            for _, c in ipairs(comments) do
-                if c.avatar and c.avatar ~= "" then table.insert(avatar_urls, c.avatar) end
-            end
+            local avatar_urls = chapter_avatar_urls(comments)
             if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
 
             pcall(DB.saveChapterCommentsCache, source_id, chapter.path, comments, next_page, has_more)

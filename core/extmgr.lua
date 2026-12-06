@@ -126,9 +126,17 @@ function ExtMgr.get(id)
     return loadone(id)
 end
 
+-- Le catalogue gardé dans les réglages (hub_cache) n'était lu que par l'onglet Sources : tant qu'on
+-- ne l'avait pas ouvert, une source dont le fichier a disparu (mise à jour du plugin) était inconnue
+-- et tout passait pour un roman. On le lit donc ici, une seule fois, sans toucher au réseau.
+local _remote_tried = false
 function ExtMgr.getMeta(id)
     for _, m in ipairs(metas) do
         if m.id == id then return m end
+    end
+    if not _remote_tried and #remote == 0 then
+        _remote_tried = true
+        pcall(function() require("core.catalog").entries() end)
     end
     for _, m in ipairs(remote) do
         if m.id == id then return m end
@@ -213,19 +221,23 @@ function ExtMgr.langLabel(code)
 end
 
 -- Langues présentes parmi les sources disponibles : { {code=, label=, count=}, ... }
+-- « Multilingue » (code « multi ») est une catégorie à part entière : ces sources
+-- ne s'affichent plus dans chaque langue, seulement quand « Multilingue » est coché.
+-- Elle est placée en dernier dans la liste.
 function ExtMgr.languages(all_sources)
     local counts, list = {}, {}
     for _, m in ipairs(all_sources and with_remote() or ExtMgr.installed()) do
         local c = ExtMgr.langCode(m)
-        -- Les sources multilingues (« multi ») n'ont pas d'entrée propre : elles
-        -- restent visibles quel que soit le filtre de langue choisi.
-        if c ~= "multi" and not counts[c] then
+        if not counts[c] then
             counts[c] = { code = c, label = ExtMgr.langLabel(c), count = 0 }
             list[#list + 1] = counts[c]
         end
-        if counts[c] then counts[c].count = counts[c].count + 1 end
+        counts[c].count = counts[c].count + 1
     end
-    table.sort(list, function(a, b) return a.label < b.label end)
+    table.sort(list, function(a, b)
+        if (a.code == "multi") ~= (b.code == "multi") then return b.code == "multi" end
+        return a.label < b.label
+    end)
     return list
 end
 
@@ -251,7 +263,7 @@ local function filter_by_lang(all, all_sources)
     local r = {}
     for _, m in ipairs(all) do
         local c = ExtMgr.langCode(m)
-        if c == "multi" or set[c] then r[#r + 1] = m end
+        if set[c] then r[#r + 1] = m end
     end
     return r
 end

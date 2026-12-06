@@ -59,6 +59,7 @@ local ERRORS = {
     no_pages       = "Aucune page disponible pour ce chapitre.",
     zip_failed     = "Impossible de créer le fichier CBZ (espace disque ?).",
     mkdir_failed   = "Impossible de créer le dossier de téléchargement.",
+    no_space       = "Stockage plein : impossible de télécharger ce chapitre. Libère de l'espace sur la liseuse puis réessaie.",
 }
 
 local function show_error(err)
@@ -311,6 +312,9 @@ function MangaOpen.open(ctx, start_index, host)
     end
     if host and type(host) ~= "table" then host = nil end
     ensure_in_library(ctx)
+    -- Si l'ajout auto à la bibliothèque est désactivé (ou a échoué), l'œuvre
+    -- est quand même notée dans l'historique de lecture séparé.
+    pcall(function() require("core.history").touch(ctx.source_id, ctx.novel) end)
     local novel_title = ctx.novel.name or ctx.novel.title or ctx.novel.path or "manga"
     local token = host and host._nav_token
     -- Le lecteur a-t-il été annulé / fermé entre-temps ?

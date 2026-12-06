@@ -36,12 +36,22 @@ function Parallel.available()
     return ffiutil() ~= nil
 end
 
+-- Les sous-processus de téléchargement passent en basse priorité (nice) : sur une liseuse
+-- peu puissante, ils ne doivent pas faire ramer l'interface ni la lecture.
+local function lower_priority()
+    pcall(function()
+        local ffi = require("ffi")
+        pcall(ffi.cdef, "int nice(int inc);")
+        ffi.C.nice(10)
+    end)
+end
+
 local function spawn(jobs)
     local u = ffiutil()
     if not u then return nil end
     local pids = {}
     for _, job in ipairs(jobs) do
-        local ok, pid = pcall(u.runInSubProcess, function() _G.__sefirah_in_child = true; pcall(job) end)
+        local ok, pid = pcall(u.runInSubProcess, function() _G.__sefirah_in_child = true; lower_priority(); pcall(job) end)
         if ok and pid then pids[#pids + 1] = pid end
     end
     return pids, u
@@ -132,7 +142,7 @@ function Parallel.pool(jobs, width, on_done, opts)
         while #running < width and nxt <= #jobs and (not cap or _active < cap or #running == 0) do
             local job = jobs[nxt]
             nxt = nxt + 1
-            local ok, pid = pcall(u.runInSubProcess, function() _G.__sefirah_in_child = true; pcall(job) end)
+            local ok, pid = pcall(u.runInSubProcess, function() _G.__sefirah_in_child = true; lower_priority(); pcall(job) end)
             if ok and pid then
                 running[#running + 1] = { pid = pid, t = socket.gettime() }
                 _active = _active + 1

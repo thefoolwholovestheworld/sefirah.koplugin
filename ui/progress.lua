@@ -47,6 +47,7 @@ local TAB_H = sc(76)
 local Progress = {}
 local _screen, _tab = nil, "progress"
 local _qtab, _rtab, _atab = "daily", "general", "easy"
+local _nav = nil                                -- glisser gauche/droite (classement)
 local _rpage = 1                               -- page du classement (1 : top 10, 2 : 11 à 20)
 local _apage = 1                               -- page courante de la liste de succès
 local _qpage = 1                               -- page courante de la liste de quêtes (Long terme)
@@ -743,8 +744,19 @@ local function podium_avatar(pl, mine, size)
     -- Toucher la pdp l'affiche en grand, avec le pseudo, le niveau et l'XP.
     local name, lvl, xp = player_fields(pl)
     return P.wrapTappable(wdg, function()
-        Pdp.showLarge(player_caption(pl, mine), pl.avatar, mine, ICON_DIR .. "avatar.png")
+        Pdp.showLarge(player_caption(pl, mine), pl.avatar, mine, ICON_DIR .. "avatar.png", pl.stats and pl.stats.recent, pl.stats and pl.stats.books_mode)
     end)
+end
+
+-- Petite pdp ronde pour les lignes du tableau (sans geste : la ligne entière reste tappable).
+local function row_avatar(pl, mine, size)
+    local wdg
+    if mine then wdg = avatar_widget(size)
+    elseif pl and pl.avatar then
+        local ok, w2 = pcall(Pdp.widgetFromBase64, pl.avatar, size)
+        if ok and w2 then wdg = w2 end
+    end
+    return wdg or icon("avatar", size)
 end
 
 local PODIUM_H = 168   -- hauteur de la carte du 1er (unités) : assez pour que rien ne dépasse de la case
@@ -790,7 +802,7 @@ local function build_friends(avail, redraw)
     local list = {}
     for _, f in ipairs(fr.friends or {}) do
         local name, lvl, xp = player_fields(f)
-        list[#list + 1] = { name = name, lvl = lvl, xp = xp, stats = f.stats, plugin_version = f.plugin_version }
+        list[#list + 1] = { name = name, lvl = lvl, xp = xp, stats = f.stats, plugin_version = f.plugin_version, avatar = f.avatar }
     end
     list[#list + 1] = { name = T("%s (vous)"):format(my_name ~= "" and my_name or T("Vous")), lvl = me.level, xp = me.xp, me = true }
     table.sort(list, function(a, b) if a.xp ~= b.xp then return a.xp > b.xp end return a.name < b.name end)
@@ -829,15 +841,24 @@ local function build_friends(avail, redraw)
         o = o or {}
         local h = o.h or sz(32)
         local function cell(cw, t, mode) return slot(cw, h, text(t, 15, { bold = o.bold, max_w = cw - sc(4) }), mode) end
-        local line = HorizontalGroup:new{ hgap(pad), cell(c1, a, "left"), cell(c2, b, "left"),
+        local AV, AG = sz(26), sc(6)
+        local name_cell
+        if o.avatar or o.av_space then
+            local nm = text(b, 15, { bold = o.bold, max_w = c2 - sc(4) - AV - AG })
+            name_cell = slot(c2, h, HorizontalGroup:new{ align = "center", o.avatar or hgap(AV), hgap(AG), nm }, "left")
+        else
+            name_cell = cell(c2, b, "left")
+        end
+        local line = HorizontalGroup:new{ hgap(pad), cell(c1, a, "left"), name_cell,
             cell(c3, c, "center"), cell(c4, d, "right"), hgap(pad) }
         return inset(FrameContainer:new{ bordersize = 0, margin = 0, padding = 0, background = o.bg or WHITE, line })
     end
 
-    rows[#rows + 1] = trow("#", T("Ami"), T("Niveau"), T("XP totale"), { bold = true, h = sz(30) })
+    rows[#rows + 1] = trow("#", T("Ami"), T("Niveau"), T("XP totale"), { bold = true, h = sz(30), av_space = true })
     rows[#rows + 1] = inset(hline(w))
     for _, e in ipairs(shown) do
-        local r = trow(tostring(e.rank), e.name, tostring(e.lvl), fmt(e.xp), { bold = e.me, bg = e.me and PALE or WHITE })
+        local r = trow(tostring(e.rank), e.name, tostring(e.lvl), fmt(e.xp), { bold = e.me, bg = e.me and PALE or WHITE,
+            avatar = row_avatar({ avatar = e.avatar }, e.me, sz(26)) })
         if e.me then rows[#rows + 1] = r
         else rows[#rows + 1] = P.wrapTappable(r, function() Friends.manage(e.name, e.lvl, function() again() end, stats_text(e.stats) or no_stats_text(e)) end) end
         rows[#rows + 1] = inset(hline(w))
@@ -880,18 +901,26 @@ local function build_rank(avail, redraw)
     local showing_works = _rtab == "works"
     local count = showing_works and #works or #players
     -- Classement : le podium (1 à 3) est au-dessus ; page 1 = rangs 4 à 10, page 2 = rangs 11 à 20.
+    -- 10 joueurs par page (page 1 : podium 1-3 + rangs 4 à 10, page 2 : 11 à 20, etc.).
     local paged = not showing_works and count > 10
-    local npages = paged and 2 or 1
+    local npages = paged and math.ceil(count / 10) or 1
     _rpage = math.max(1, math.min(_rpage, npages))
     local first_row, last_row
     if showing_works then first_row, last_row = 1, math.min(count, 12)
     elseif _rpage == 1 then first_row, last_row = 4, math.min(count, 10)
-    else first_row, last_row = 11, math.min(count, 20) end
+    else first_row, last_row = 10 * (_rpage - 1) + 1, math.min(count, 10 * _rpage) end
+    -- Glisser vers la gauche = page suivante, vers la droite = page précédente.
+    if paged then
+        _nav = {
+            on_next = _rpage < npages and function() _rpage = _rpage + 1; redraw(true) end or nil,
+            on_prev = _rpage > 1 and function() _rpage = _rpage - 1; redraw(true) end or nil,
+        }
+    end
     local show_podium = not showing_works and _rpage == 1
-    local FIXED = 12 + 40 + 12 + (show_podium and PODIUM_H + 12 or 0) + 30 + 12 + (showing_works and 46 or 40 + 12) + 36 + 12 + (paged and 52 or 0)
+    local FIXED = 12 + 40 + 12 + (show_podium and PODIUM_H + 12 or 0) + 30 + 12 + (showing_works and 46 or 40 + 12) + 36 + 12 + (paged and 30 or 0)
     local nrows = math.max(0, last_row - first_row + 1)
     local fit = math.floor((units(avail) - FIXED) / 34)
-    nrows = math.min(nrows, math.max(fit, 4))     -- l'échelle verticale (K) s'adapte si l'écran est petit
+    -- 10 joueurs par page quoi qu'il arrive : c'est l'échelle verticale (K) qui s'adapte si l'écran est petit.
     last_row = first_row + nrows - 1
     K = math.min(1, units(avail) / (FIXED + 34 * nrows))
     local w = W - 2 * M
@@ -939,7 +968,13 @@ local function build_rank(avail, redraw)
         local function cell(cw, t, mode)
             return slot(cw, h, text(t, 15, { bold = o.bold, max_w = cw - sc(4) }), mode)
         end
-        local name_cell = o.creator and slot(c2, h, name_widget(b, true, 15, c2 - sc(4), o.bold), "left") or cell(c2, b, "left")
+        local AV, AG = sz(26), sc(6)
+        local reserve = (o.avatar or o.av_space) and (AV + AG) or 0
+        local nm
+        if o.creator then nm = name_widget(b, true, 15, c2 - sc(4) - reserve, o.bold)
+        else nm = text(b, 15, { bold = o.bold, max_w = c2 - sc(4) - reserve }) end
+        if reserve > 0 then nm = HorizontalGroup:new{ align = "center", o.avatar or hgap(AV), hgap(AG), nm } end
+        local name_cell = slot(c2, h, nm, "left")
         local line = HorizontalGroup:new{ hgap(pad), cell(c1, a, "left"), name_cell,
             cell(c3, c, "center"), cell(c4, d, "right"), hgap(pad) }
         return inset(FrameContainer:new{ bordersize = 0, margin = 0, padding = 0, background = o.bg or WHITE, line })
@@ -961,24 +996,19 @@ local function build_rank(avail, redraw)
         rows[#rows + 1] = rgap(sz(12))
         rows[#rows + 1] = rgap(sz(0))
     else
-        rows[#rows + 1] = trow("#", T("Joueur"), T("Niveau"), T("XP totale"), { bold = true, h = sz(30) })
+        rows[#rows + 1] = trow("#", T("Joueur"), T("Niveau"), T("XP totale"), { bold = true, h = sz(30), av_space = true })
         rows[#rows + 1] = inset(hline(w))
         for i = first_row, last_row do
             local name, lvl, xp = player_fields(players[i])
             local mine_row = is_me(players[i])
-            local prow = trow(tostring(i), name, tostring(lvl), fmt(xp), { bold = mine_row, bg = mine_row and PALE or WHITE, creator = is_creator_pl(players[i], mine_row) })
+            local prow = trow(tostring(i), name, tostring(lvl), fmt(xp), { bold = mine_row, bg = mine_row and PALE or WHITE, creator = is_creator_pl(players[i], mine_row),
+                avatar = row_avatar(players[i], mine_row, sz(26)) })
             local pl_i = players[i]
             rows[#rows + 1] = P.wrapTappable(prow, function()
                 -- Même fiche que pour le podium : grande photo + pseudo, niveau, XP et stats.
-                Pdp.showLarge(player_caption(pl_i, mine_row), pl_i.avatar, mine_row, ICON_DIR .. "avatar.png")
+                Pdp.showLarge(player_caption(pl_i, mine_row), pl_i.avatar, mine_row, ICON_DIR .. "avatar.png", pl_i.stats and pl_i.stats.recent, pl_i.stats and pl_i.stats.books_mode)
             end)
             rows[#rows + 1] = inset(hline(w))
-        end
-        if paged then
-            rows[#rows + 1] = rgap(sz(6))
-            rows[#rows + 1] = pager(_rpage, npages,
-                function() _rpage = _rpage - 1; redraw(true) end,
-                function() _rpage = _rpage + 1; redraw(true) end)
         end
         rows[#rows + 1] = rgap(sz(12))
         local my_rank
@@ -987,7 +1017,7 @@ local function build_rank(avail, redraw)
         end
         if not (my_rank and my_rank <= 3) then
             rows[#rows + 1] = trow(my_rank and tostring(my_rank) or "—", T("Vous"), tostring(me.level), fmt(me.xp),
-                { bold = true, bg = PALE, h = sz(40), creator = is_creator_pl(nil, true) })
+                { bold = true, bg = PALE, h = sz(40), creator = is_creator_pl(nil, true), avatar = avatar_widget(sz(26)) })
             rows[#rows + 1] = rgap(sz(12))
         end
     end
@@ -1007,12 +1037,13 @@ local function build_rank(avail, redraw)
     rows[#rows + 1] = rgap(sz(12))
     end
 
-    -- Actions : actualiser / pseudo / serveur
-    local function act(label, cb)
+    -- Actions : actualiser / pseudo / livres du profil.
+    -- Le réglage « Serveur » est en arrière-plan : appui long sur « Pseudo ».
+    local function act(label, cb, hold_cb)
         local cw = math.floor((w - 2 * sc(6)) / 3)
         local f = FrameContainer:new{ bordersize = sc(1), color = GRAY, radius = sc(4), margin = 0, padding = 0, background = WHITE,
             slot(cw - 2 * sc(1), sz(34) - 2 * sc(1), text(label, 14, { bold = true }), "center") }
-        return P.wrapTappable(f, cb)
+        return P.wrapTappable(f, cb, hold_cb)
     end
     local b1 = act(T("↻ Actualiser"), manual_refresh)
     local b2 = mark("pseudo", act(T("Pseudo"), function()
@@ -1020,11 +1051,16 @@ local function build_rank(avail, redraw)
             redraw(true)
             manual_refresh()      -- nouveau pseudo : envoi immédiat puis rafraîchissement
         end)
-    end))
-    local b3 = act(T("Serveur"), function()
+    end, function()
         LB.configure("leaderboard_url", T("URL de l'API (ex. https://mon-serveur.example)"), function() redraw(true) end)
-    end)
+    end))
+    local b3 = act(T("Livres"), function() Pdp.askBooksMode(function() redraw(true) end) end)
     rows[#rows + 1] = inset(HorizontalGroup:new{ b1, hgap(sc(6)), b2, hgap(sc(6)), b3 })
+    -- Numéro de page sous les boutons (on change de page en glissant).
+    if paged then
+        rows[#rows + 1] = rgap(sz(4))
+        rows[#rows + 1] = inset(slot(w, sz(22), text(_rpage .. " / " .. npages, 15, { bold = true }), "center"))
+    end
     rows[#rows + 1] = rgap(sz(8))
     return rows
 end
@@ -1042,7 +1078,18 @@ local function back()
     require("ui.main_widget").show("settings")
 end
 
+local _asked_books = false
 rank_autorefresh = function()
+    -- Premier passage sur le classement : on demande quoi montrer sous les stats du profil.
+    if not _asked_books then
+        local mode = require("sefirah_settings"):get("profile_books_mode")
+        if mode ~= "recent" and mode ~= "favorites" then
+            _asked_books = true
+            UIManager:scheduleIn(0.3, function()
+                if _screen and _tab == "rank" then require("ui.pdp").askBooksMode(function() redraw(true) end) end
+            end)
+        end
+    end
     pcall(function()
         local LB = require("core.leaderboard")
         local again = function() if _screen and _tab == "rank" then redraw(true) end end
@@ -1067,6 +1114,7 @@ local function build_body()
     local rows
     _rg = {}
     _tt = {}
+    _nav = nil
     if _tab == "quests" then rows = build_quests(avail, redraw)
     elseif _tab == "rank" then rows = build_rank(avail, redraw)
     elseif _tab == "achv" then rows = build_achv(avail, redraw)
@@ -1094,9 +1142,10 @@ end
 redraw = function(same_tab)
     local body = build_body()
     if _screen then
-        _screen:swapBody(body, close_all, same_tab)
+        _screen:swapBody(body, close_all, same_tab, _nav)
     else
         _screen = P.showFreePanel(body, close_all)
+        _screen.nav = _nav
     end
 end
 

@@ -94,6 +94,19 @@ function DB.find(source_id, path)
     return nil
 end
 
+-- Mémorise le type (« novels » / « manga ») de chaque entrée, pour que la Bibliothèque garde
+-- ses deux pages même quand le fichier de la source a disparu (mise à jour du plugin).
+-- kind_of(entrée) renvoie le type, ou nil si on ne le connaît pas (l'ancienne valeur reste).
+-- Une seule écriture, et seulement si quelque chose a changé.
+function DB.fillKinds(kind_of)
+    local changed = false
+    for _, n in ipairs(load().novels) do
+        local k = kind_of(n)
+        if k and n.kind ~= k then n.kind = k; changed = true end
+    end
+    if changed then save() end
+end
+
 -- Track or update a novel.  novel must have: title, source_id, path
 function DB.track(novel)
     local data = load()

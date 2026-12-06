@@ -50,7 +50,29 @@ local function browser_headers(url)
     }
 end
 
+local _large, _large_keys = {}, {}   -- grandes photos de profil déjà prêtes (8 max)
+local function large_clear()
+    for k, bb in pairs(_large) do pcall(function() bb:free() end); _large[k] = nil end
+    _large_keys = {}
+end
+local function large_get(key)
+    local bb = _large[key]
+    if not bb then return nil end
+    local ok, copy = pcall(bb.copy, bb)
+    return ok and copy or nil
+end
+local function large_put(key, bb)
+    local ok, copy = pcall(bb.copy, bb)
+    if not ok or not copy then return end
+    if _large[key] then pcall(function() _large[key]:free() end) else _large_keys[#_large_keys + 1] = key end
+    _large[key] = copy
+    while #_large_keys > 8 do
+        local old = table.remove(_large_keys, 1)
+        if _large[old] then pcall(function() _large[old]:free() end); _large[old] = nil end
+    end
+end
 local function clear_cache()
+    large_clear()
     for k, bb in pairs(_cache) do pcall(function() bb:free() end); _cache[k] = nil end
 end
 
@@ -67,11 +89,20 @@ local function circle(src, size)
     scaled:free()
     local r = size / 2
     local r2 = r * r
+    local white = Blitbuffer.COLOR_WHITE
+    -- Pour chaque ligne, on ne repeint en blanc que les deux coins hors du disque : O(taille) appels
+    -- au lieu de O(taille²) (la grande photo de profil faisait ~360 000 setPixel en Lua à chaque ouverture).
     for y = 0, size - 1 do
         local dy = (y - r) + 0.5
-        for x = 0, size - 1 do
-            local dx = (x - r) + 0.5
-            if dx * dx + dy * dy > r2 then out:setPixel(x, y, Blitbuffer.COLOR_WHITE) end
+        local d2 = r2 - dy * dy
+        if d2 <= 0 then
+            out:paintRect(0, y, size, 1, white)
+        else
+            local hw = math.sqrt(d2)
+            local x0 = math.ceil(r - 0.5 - hw)
+            local x1 = math.floor(r - 0.5 + hw)
+            if x0 > 0 then out:paintRect(0, y, math.min(x0, size), 1, white) end
+            if x1 < size - 1 then out:paintRect(math.max(x1 + 1, 0), y, size - 1 - x1, 1, white) end
         end
     end
     return out
@@ -394,6 +425,7 @@ function MenuDialog:init()
         row(T("Rechercher une image en ligne"),   function() Pdp.search(on_change) end),
         row(T("Coller un lien (image ou page)"),  function() Pdp.askLink(on_change) end),
     }
+    buttons[#buttons + 1] = row(T("Livres du profil (récents / favoris)"), function() Pdp.askBooksMode(on_change) end)
     if Pdp.exists() then
         buttons[#buttons + 1] = row(T("Retirer la photo"), function() Pdp.remove(); if on_change then on_change() end end)
     end
@@ -530,15 +562,12 @@ end
 -- Agrandit une pdp (la mienne ou celle d'un autre joueur reçue en base64) avec une légende.
 -- Dernières lectures (les plus récentes d'abord), avec leur couverture lue dans le cache
 -- disque : aucune requête réseau, donc l'ouverture de la fiche reste instantanée.
-local function recent_books(max, cw, ch)
+local function recent_books(max, cw, ch)  -- selon le mode choisi : récents ou favoris
     local out = {}
     pcall(function()
-        local DB, Covers = require("core.db"), require("core.covers")
-        local list = {}
-        for _, n in ipairs(DB.getAll()) do
-            if tonumber(n.last_read_at) and n.source_id and n.path then list[#list + 1] = n end
-        end
-        table.sort(list, function(a, b) return a.last_read_at > b.last_read_at end)
+        local Covers = require("core.covers")
+        -- Bibliothèque + historique séparé (œuvres lues sans être en bibliothèque).
+        local list = require("core.history").profileList(max)
         for k = 1, math.min(max, #list) do
             local n = list[k]
             local okc, bb = pcall(Covers.get, n.source_id, n.path, nil, nil, cw, ch)
@@ -549,7 +578,7 @@ local function recent_books(max, cw, ch)
 end
 
 -- Fiche de profil : photo + texte, puis les couvertures des dernières lectures en dessous.
-local ProfileCard = InputContainer:extend{ avatar = nil, caption = "", side = 0, recent = nil }
+local ProfileCard = InputContainer:extend{ avatar = nil, caption = "", side = 0, recent = nil, books_label = nil }
 
 function ProfileCard:init()
     local SW, SH = Screen:getWidth(), Screen:getHeight()
@@ -579,7 +608,7 @@ function ProfileCard:init()
 
     local n = #self.recent
     rows[#rows + 1] = VerticalSpan:new{ width = sc(14) }
-    rows[#rows + 1] = TextWidget:new{ text = T("Lectures récentes"), face = Font:getFace("cfont", 16), bold = true, max_width = inner }
+    rows[#rows + 1] = TextWidget:new{ text = self.books_label or T("Lectures récentes"), face = Font:getFace("cfont", 16), bold = true, max_width = inner }
     rows[#rows + 1] = VerticalSpan:new{ width = sc(8) }
     local cw = math.min(math.floor((inner - 3 * gap) / 4), math.floor(SH * 0.2 / 1.45))
     local ch = math.floor(cw * 1.45)
@@ -608,30 +637,42 @@ function ProfileCard:init()
             background = Blitbuffer.COLOR_WHITE, rows } }
 end
 
+function ProfileCard:onCloseWidget() self._closed = true end
 function ProfileCard:onShow() UIManager:setDirty(self, function() return "ui", self.dimen end) end
 function ProfileCard:onTap() UIManager:close(self); return true end
 function ProfileCard:onSwipe() UIManager:close(self); return true end
 function ProfileCard:onClose() UIManager:close(self); return true end
 
-function Pdp.showLarge(caption, b64, mine, fallback_file)
-    local data
-    if mine then
-        local f = io.open(FILE, "rb")
-        if f then data = f:read("*a"); f:close() end
-    elseif type(b64) == "string" and #b64 >= 100 then
-        data = b64_decode(b64)
-    end
-    if not data and fallback_file then   -- joueur sans photo : on agrandit l'icône par défaut
-        local f = io.open(fallback_file, "rb")
-        if f then data = f:read("*a"); f:close() end
-    end
+local function books_label(mode)
+    return mode == "favorites" and T("Livres favoris") or T("Lectures récentes")
+end
+
+function Pdp.showLarge(caption, b64, mine, fallback_file, remote_recent, remote_mode)
     local side = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.55)
-    local bb
-    if data then
-        local native = decode(data, STORE * 2)
-        if native then
-            local ok, rd = pcall(circle, native, side)
-            if ok and rd then bb = rd end
+    local ckey
+    if mine then ckey = "mine:" .. side
+    elseif type(b64) == "string" and #b64 >= 100 then ckey = "r:" .. #b64 .. ":" .. b64:sub(-24) .. ":" .. side
+    elseif fallback_file then ckey = "f:" .. tostring(fallback_file) .. ":" .. side end
+    local bb = ckey and large_get(ckey) or nil
+    if not bb then
+        local data
+        if mine then
+            local f = io.open(FILE, "rb")
+            if f then data = f:read("*a"); f:close() end
+        elseif type(b64) == "string" and #b64 >= 100 then
+            data = b64_decode(b64)
+        end
+        if not data and fallback_file then   -- joueur sans photo : on agrandit l'icône par défaut
+            local f = io.open(fallback_file, "rb")
+            if f then data = f:read("*a"); f:close() end
+            ckey = "f:" .. tostring(fallback_file) .. ":" .. side
+        end
+        if data then
+            local native = decode(data, STORE * 2)
+            if native then
+                local ok, rd = pcall(circle, native, side)
+                if ok and rd then bb = rd; if ckey then large_put(ckey, bb) end end
+            end
         end
     end
 
@@ -642,7 +683,63 @@ function Pdp.showLarge(caption, b64, mine, fallback_file)
         local cw = math.min(math.floor((inner - 3 * sc(14)) / 4), math.floor(SH * 0.2 / 1.45))
         local recent = recent_books(4, cw, math.floor(cw * 1.45))
         if #recent > 0 then
-            UIManager:show(ProfileCard:new{ avatar = bb, side = side, caption = tostring(caption or ""), recent = recent })
+            UIManager:show(ProfileCard:new{ avatar = bb, side = side, caption = tostring(caption or ""), recent = recent,
+                books_label = books_label(require("core.history").profileMode()) })
+            return
+        end
+    end
+
+    -- Profil d'un autre joueur : ses lectures récentes (envoyées au serveur avec ses stats).
+    if not mine and type(remote_recent) == "table" and #remote_recent > 0 then
+        local SW, SH = Screen:getWidth(), Screen:getHeight()
+        local inner = math.floor(SW * 0.94) - sc(4) - sc(28)
+        local cw = math.min(math.floor((inner - 3 * sc(14)) / 4), math.floor(SH * 0.2 / 1.45))
+        local ch = math.floor(cw * 1.45)
+        local function build()
+            local out, missing = {}, false
+            for k = 1, math.min(4, #remote_recent) do
+                local n = remote_recent[k]
+                if type(n) == "table" then
+                    local bbk
+                    if n.source_id and n.path then
+                        local okc, r = pcall(require("core.covers").get, n.source_id, n.path, nil, nil, cw, ch)
+                        bbk = okc and r or nil
+                    end
+                    if not bbk and n.cover and n.cover ~= "" then missing = true end
+                    out[#out + 1] = { title = tostring(n.title or ""), bb = bbk }
+                end
+            end
+            return out, missing
+        end
+        local recent, missing = build()
+        if #recent > 0 then
+            local card = ProfileCard:new{ avatar = bb, side = side, caption = tostring(caption or ""), recent = recent, books_label = books_label(remote_mode) }
+            UIManager:show(card)
+            if missing then
+                -- Couvertures absentes du cache local : téléchargées APRÈS l'affichage, une par une
+                -- (l'écran reste réactif entre deux), puis la fiche est rafraîchie une seule fois.
+                local k, got = 0, false
+                local function step()
+                    if card._closed then return end
+                    k = k + 1
+                    if k > math.min(4, #remote_recent) then
+                        if got and not card._closed then
+                            local recent2 = build()
+                            UIManager:close(card)
+                            UIManager:show(ProfileCard:new{ avatar = ckey and large_get(ckey) or nil, side = side, caption = tostring(caption or ""), recent = recent2, books_label = books_label(remote_mode) })
+                        end
+                        return
+                    end
+                    local n = remote_recent[k]
+                    if type(n) == "table" and n.source_id and n.path and n.cover and n.cover ~= "" then
+                        pcall(function()
+                            if require("core.covers").prefetchRaw(n.source_id, n.path, n.cover, nil) then got = true end
+                        end)
+                    end
+                    UIManager:scheduleIn(0.05, step)
+                end
+                UIManager:scheduleIn(0.1, step)
+            end
             return
         end
     end
@@ -655,6 +752,29 @@ function Pdp.showLarge(caption, b64, mine, fallback_file)
         args.width = math.floor(Screen:getWidth() * 0.9)
     end
     UIManager:show(InfoMessage:new(args))
+end
+
+-- Fenêtre de choix : que montrer sous les stats de la fiche de profil ?
+function Pdp.askBooksMode(on_done)
+    local ButtonDialogTitle = require("ui/widget/buttondialogtitle")
+    local cur = Settings:get("profile_books_mode")
+    local dlg
+    local function pick(mode)
+        return function()
+            if dlg then UIManager:close(dlg); dlg = nil end
+            Settings:set("profile_books_mode", mode)
+            if on_done then on_done(mode) end
+        end
+    end
+    dlg = ButtonDialogTitle:new{
+        title = T("Sur ta fiche de profil, afficher :"),
+        title_align = "center",
+        buttons = {
+            {{ text = (cur == "recent" and "✓ " or "") .. T("Lectures récentes"), callback = pick("recent") }},
+            {{ text = (cur == "favorites" and "✓ " or "") .. T("Livres favoris"), callback = pick("favorites") }},
+        },
+    }
+    UIManager:show(dlg)
 end
 
 function Pdp.menu(on_change)

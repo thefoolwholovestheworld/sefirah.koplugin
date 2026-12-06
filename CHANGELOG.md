@@ -1,3 +1,73 @@
+# Sefirah v1.8
+
+## Français
+
+### Nouveautés
+- **Royal Road : commentaires des chapitres** : le panneau affiche enfin les commentaires (10 par page, bouton « Charger plus »). Glisser à gauche/droite change de page, glisser vers le bas ferme le panneau.
+- **Royal Road : réponses (fils de discussion)** : les réponses s'affichent sous chaque commentaire, avec un décalage visuel (3 niveaux max). Nouveau réglage « Réponses aux commentaires » : toutes, les 3 premières ou aucune.
+- **Symbole de téléchargement** : les chapitres téléchargés sont précédés d'un « ↓ » dans la liste, pour voir d'un coup d'œil ceux disponibles hors ligne. Les chapitres exportés en EPUB gardent leur « ⇩ ».
+- **Vérifier les chapitres téléchargés** : dans les actions d'un manga, détecte les pages tronquées (zones grises) et les fichiers vides, puis permet de retélécharger uniquement les chapitres abîmés. Pour les romans, vérifie que les chapitres ne sont pas vides.
+- **Luminosité et chaleur au doigt** : dans les lecteurs (roman et manga), glisser vers le haut/bas le long du bord gauche règle la luminosité, le long du bord droit la température de couleur (sinon la luminosité aussi). La valeur s'affiche pendant le geste. Désactivable dans Paramètres.
+- **Boutons physiques** : les boutons de tourne-page fonctionnent dans les listes et les écrans, et passent au chapitre suivant en fin de chapitre. Support à confirmer sur Kobo Libra / Kindle Signature, Voyage, Oasis.
+- **Taille de la grille** : Paramètres › Couvertures › colonnes (2-4) et rangées (1-4), pour la Bibliothèque et Parcourir.
+- **Mode liste** : Paramètres › Couvertures › « Mode liste », pour la Bibliothèque et Parcourir (réglages séparés). Une ligne par œuvre avec miniature, source, nombre de chapitres et progression de téléchargement, au lieu de la grille.
+- **Indicateur de page** : « Page N / M » (Bibliothèque, saut direct en touchant) et « Page N » (Parcourir). Désactivable.
+- **Recherche dans toutes les sources** : tolère « Sailormoon » → « Sailor Moon », les titres partiels et les fautes légères ; meilleurs résultats en premier. « * » accepté.
+- **Recherche par auteur** : bouton « Auteur » dans la recherche globale et par source (recherche dédiée sur Royal Road).
+- **Filtre de langue** : « Multilingue » devient une catégorie à part (en fin de liste). Les sources multilingues n'apparaissent plus dans chaque langue, seulement quand « Multilingue » est coché.
+- **Lectures récentes** : les œuvres lues sans être en bibliothèque apparaissent dans un historique séparé, sans être ajoutées à la Bibliothèque. Sur ta fiche de profil, tu choisis d'afficher tes lectures récentes ou tes livres favoris (Paramètres › Livres du profil). Le profil des autres joueurs montre aussi leurs lectures récentes.
+- **Classement** : 10 joueurs par page (glisser pour changer de page), ouverture plus rapide.
+- **Écran Téléchargements** : onglets Romans / Manga, réglages de téléchargement dans le menu ⋮, ouverture directe sur la page du dernier téléchargement. Il a sa propre entrée dans l'onglet Plus, séparée de « Paramètres ».
+
+### Corrections
+- **Royal Road** : les commentaires de chapitre étaient toujours vides (le site utilise désormais l'endpoint `commentsLegacy`).
+- **File d'attente des mangas** : les téléchargements de mangas apparaissent maintenant dans la file (progression, pause, réorganisation, annulation) et ne déclenchent plus de popup à chaque nouveau chapitre (notifications discrètes, désactivables dans Téléchargements › Réglages).
+- **Téléchargements plus fiables** : une page reçue coupée est retentée au lieu d'être enregistrée comme complète.
+- **Stockage plein** : message clair (traduit) quand la liseuse manque de place ; la file s'arrête au lieu de réessayer en boucle. Le message « X / Y chapitres téléchargés, Z échecs » est aussi traduit.
+- **« Vider les terminés »** retire aussi les tâches bloquées ou vides de la file.
+- **Moins de latence en lisant** : les téléchargements tournent en basse priorité ; quand un lecteur est ouvert, moins d'images en parallèle et une courte pause entre deux chapitres (réglable : « Ralentir pendant la lecture »).
+- **Wi-Fi** : une action volontaire (ajout manuel, « Réessayer », « Reprendre ») hors ligne propose d'activer le Wi-Fi. La reprise automatique et le téléchargement d'avance ne le rallument jamais d'eux-mêmes.
+- **EPUB exportés** : à la fermeture d'un EPUB exporté par Sefirah, le chapitre atteint est de nouveau reporté dans le plugin (reprise de lecture).
+- **Bibliothèque après une mise à jour** : romans et mangas ne se retrouvent plus mélangés sur une seule page quand les sources ne sont pas encore réinstallées (le type est lu dans le catalogue gardé en mémoire, puis mémorisé pour chaque œuvre).
+- **Version affichée** : l'écran « À propos » indiquait encore 1.7.
+- **Installation d'une source** : si le dossier `extensions` manque, il est recréé au lieu d'afficher « Écriture impossible dans le dossier extensions ».
+- **Photo de profil** : ouverture de la fiche de profil plus rapide.
+
+## English
+
+### New
+- **Royal Road: chapter comments**: the panel now shows comments (10 per page, "Load more" button). Swipe left/right to change page, swipe down to close.
+- **Royal Road: replies (threads)**: replies appear under each comment, indented (3 levels max). New "Comment replies" setting: all, first 3, or none.
+- **Download symbol**: downloaded chapters are prefixed with "↓" in the chapter list, so you can see at a glance which ones are available offline. Chapters exported to EPUB keep their "⇩".
+- **Check downloaded chapters**: in a manga's actions, detects truncated pages (grey areas) and empty files, then lets you re-download only the damaged chapters. For novels, checks that chapters aren't empty.
+- **Brightness and warmth by swipe**: in the readers (novel and manga), swipe up/down along the left edge to adjust brightness, along the right edge for color temperature (otherwise brightness too). The value is shown while you swipe. Can be turned off in Settings.
+- **Physical buttons**: page-turn buttons now work in lists and screens, and move on to the next chapter at the end of a chapter. Support to be confirmed on Kobo Libra / Kindle Signature, Voyage, Oasis.
+- **Grid size**: Settings › Covers › columns (2-4) and rows (1-4) for Library and Browse.
+- **List mode**: Settings › Covers › "List mode", for Library and Browse (separate settings). One row per title with a thumbnail, source, chapter count and download progress, instead of the grid.
+- **Page indicator**: "Page N / M" (Library, tap to jump) and "Page N" (Browse). Can be turned off.
+- **Search all sources**: matches "Sailormoon" → "Sailor Moon", partial titles and small typos; best matches first. "*" accepted.
+- **Search by author**: "Author" button in global and per-source search (dedicated search on Royal Road).
+- **Language filter**: "Multilingual" is now a category of its own (last in the list). Multilingual sources no longer show up under every language, only when "Multilingual" is checked.
+- **Recent reads**: works read without being in your library appear in a separate history, without being added to the Library. On your profile card you choose to show your recent reads or your favorite books (Settings › Profile books). Other players' profiles also show their recent reads.
+- **Ranking**: 10 players per page (swipe to change page), faster to open.
+- **Downloads screen**: Novels / Manga tabs, download settings in the ⋮ menu, opens directly on the page of the latest download. It has its own entry in the More tab, separate from "Settings".
+
+### Fixes
+- **Royal Road**: chapter comments were always empty (the site now uses the `commentsLegacy` endpoint).
+- **Manga download queue**: manga downloads now appear in the queue (progress, pause, reorder, cancel) and no longer trigger a popup for every new chapter (discreet notifications, can be turned off in Downloads › Settings).
+- **More reliable downloads**: a page that arrives cut off is retried instead of being saved as complete.
+- **Storage full**: clear (translated) message when the device runs out of space; the queue stops instead of retrying in a loop. The "X / Y chapters downloaded, Z failed" message is also translated.
+- **"Clear finished"** now also removes blocked or empty tasks from the queue.
+- **Less lag while reading**: downloads run at low priority; while a reader is open, fewer parallel images and a pause between chapters (toggle: "Slow down while reading").
+- **Wi-Fi**: a deliberate action (manual add, "Retry", "Resume") while offline offers to turn Wi-Fi on. Auto-resume and read-ahead downloads never turn it on by themselves.
+- **Exported EPUBs**: when you close an EPUB exported by Sefirah, the chapter you reached is reported back to the plugin again (reading resume).
+- **Library after an update**: novels and manga no longer end up mixed on a single page while sources are not reinstalled yet (the type is read from the cached catalogue, then remembered for each title).
+- **Displayed version**: the About screen still said 1.7.
+- **Installing a source**: if the `extensions` folder is missing it is now recreated, instead of showing "Cannot write to the extensions folder".
+- **Profile picture**: the profile screen opens faster.
+
+---
+
 # Sefirah v1.7
 
 ## Français

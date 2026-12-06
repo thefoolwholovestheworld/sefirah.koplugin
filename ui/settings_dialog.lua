@@ -88,6 +88,15 @@ local function on_off(key)
     return Settings:get(key) and T("ACTIVÉ") or T("DÉSACTIVÉ")
 end
 
+-- Après un changement de taille de grille / d'indicateur de page : recalcule les
+-- dimensions de la grille et vide les pages de Parcourir mises en cache.
+local function apply_grid_change()
+    local okp, P = pcall(require, "ui.panel")
+    if okp and P and P.applyGridSize then pcall(P.applyGridSize) end
+    local okb, Browse = pcall(require, "ui.browse")
+    if okb and Browse and Browse.resetPaging then pcall(Browse.resetPaging) end
+end
+
 -- ── Téléchargements ─────────────────────────────────────────────────────────
 local AHEAD_STEPS = { 0, 1, 3, 5, 10 }   -- chapitres d'avance (0 = désactivé)
 
@@ -95,6 +104,15 @@ local function ahead_label()
     local n = tonumber(Settings:get("dl_ahead")) or 3
     if n <= 0 then return T("DÉSACTIVÉ") end
     return string.format("%d %s", n, T("chapitre(s)"))
+end
+
+local REPLIES_STEPS = { "all", "3", "none" }
+
+local function replies_label()
+    local v = Settings:get("chapter_replies")
+    if v == "none" then return T("AUCUNE") end
+    if v == "3" then return T("3 PREMIÈRES") end
+    return T("TOUTES")
 end
 
 local function queue_label()
@@ -196,6 +214,15 @@ local function categories(refresh)
         },
         {
             {
+                text     = T("Luminosité et chaleur en glissant sur les bords : ") .. on_off("brightness_swipe"),
+                callback = function()
+                    Settings:toggle("brightness_swipe")
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
                 text     = T("Titre du chapitre : ") .. (Settings:get("reader_hide_title") == true and T("MASQUÉ") or T("AFFICHÉ")),
                 callback = function()
                     Settings:set("reader_hide_title", Settings:get("reader_hide_title") ~= true)
@@ -242,6 +269,20 @@ local function categories(refresh)
         },
         {
             {
+                text     = T("Réponses aux commentaires : ") .. replies_label(),
+                callback = function()
+                    local cur = Settings:get("chapter_replies") or "all"
+                    local nxt = REPLIES_STEPS[1]
+                    for i, v in ipairs(REPLIES_STEPS) do
+                        if v == cur then nxt = REPLIES_STEPS[i % #REPLIES_STEPS + 1]; break end
+                    end
+                    Settings:set("chapter_replies", nxt)
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
                 text     = T("Réinitialiser les statistiques"),
                 callback = function()
                     UIManager:show(ConfirmBox:new{
@@ -262,7 +303,7 @@ local function categories(refresh)
         {
             {
                 text     = T("File d'attente : ") .. queue_label(),
-                callback = function() require("ui.downloads").show() end,
+                callback = function() local D = require("ui.downloads"); D.show(D) end,
             },
         },
         {
@@ -322,6 +363,56 @@ local function categories(refresh)
                 text     = T("Couvertures · Page Détails : ") .. on_off("covers_detail"),
                 callback = function()
                     Settings:toggle("covers_detail")
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
+                text     = T("Grille · Colonnes : ") .. tostring(Settings:get("grid_cols") or 3),
+                callback = function()
+                    local cur = tonumber(Settings:get("grid_cols")) or 3
+                    Settings:set("grid_cols", cur >= 4 and 2 or cur + 1)
+                    apply_grid_change()
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
+                text     = T("Grille · Rangées : ") .. tostring(Settings:get("grid_rows") or 2),
+                callback = function()
+                    local cur = tonumber(Settings:get("grid_rows")) or 2
+                    Settings:set("grid_rows", cur >= 4 and 1 or cur + 1)
+                    apply_grid_change()
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
+                text     = T("Mode liste · Page Bibliothèque : ") .. on_off("library_list_mode"),
+                callback = function()
+                    Settings:toggle("library_list_mode")
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
+                text     = T("Mode liste · Page Parcourir : ") .. on_off("browse_list_mode"),
+                callback = function()
+                    Settings:toggle("browse_list_mode")
+                    refresh()
+                end,
+            },
+        },
+        {
+            {
+                text     = T("Indicateur de page (Page N / M) : ") .. on_off("page_indicator"),
+                callback = function()
+                    Settings:toggle("page_indicator")
+                    apply_grid_change()
                     refresh()
                 end,
             },
@@ -518,14 +609,14 @@ end
 -- (Les icônes resources/set_*.png sont des pictogrammes au trait fin ; set_chevron.png
 -- est la flèche de droite.)
 local CATEGORIES = {
-    { "settings",    "Paramètres",       "Général, téléchargements, couvertures, traduction, manga", "set_general" },
+    { "settings",    "Paramètres",       "Général, couvertures, traduction, manga", "set_general" },
+    { "downloads",   "Téléchargements",  "File d'attente et réglages de téléchargement", "set_downloads" },
     -- COMMUNAUTÉ MASQUÉE (pas assez de monde) : pour la remettre, retirer le « -- » de la ligne ci-dessous.
     { "progression", "Quêtes & niveaux", "Progression, défis et succès de lecture", "set_stats" },
 }
 -- Sections regroupées dans « Paramètres » : { id dans categories(), titre de section }.
 local SETTINGS_SECTIONS = {
     { "general",   "Général" },
-    { "downloads", "Téléchargements" },
     { "covers",    "Couvertures" },
     { "translate", "Traduction" },
     { "manga",     "Manga" },
@@ -655,6 +746,8 @@ function SettingsDialog.build_rows()
         rows = build_cards(P, function(id)
             -- « Quêtes & niveaux » ouvre directement le Centre de progression.
             if id == "progression" then require("core.quests").show(); return end
+            -- « Téléchargements » ouvre directement la file d'attente (réglages dans l'onglet « Réglages »).
+            if id == "downloads" then require("ui.downloads").show(); return end
             _cat = id; _page = 1; rebuild()
         end)
     end

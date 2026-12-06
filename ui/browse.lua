@@ -35,6 +35,8 @@ Browse._novels      = {}
 Browse._page        = 1
 Browse._picker_page = 1
 Browse._search      = nil
+-- Mode de la recherche en cours : nil / "title" = titre, "author" = auteur.
+Browse._search_mode = nil
 
 -- Écran propre aux sources qui déclarent ext.fandomList (AO3) :
 -- « fandoms » (cases paginées, ouverture instantanée).
@@ -45,6 +47,7 @@ Browse._fpage        = 1
 -- { { source_id, source_name, novel }, ... }, paginés en liste texte.
 Browse._gresults    = {}
 Browse._gterm       = nil
+Browse._gmode       = nil
 Browse._gpage       = 1
 
 -- Sélections de filtres « Populaire » par source (ex. catégorie/période de
@@ -85,6 +88,23 @@ end
 -- Romans dont la récupération de couverture a déjà réussi/échoué cette session, indexés
 -- par source_id|path, pour qu'une reconstruction ne les redemande pas sans arrêt.
 local _cover_prefetch_done = {}
+
+local function browse_grid_rows() return P.GRID_ROWS or 2 end
+
+-- Taille des couvertures d'une grille : taille normale si elle tient ; sinon 90 %
+-- (comportement historique, 2 rangées) ; sinon ajustement exact à la hauteur dispo.
+local function fit_cover(base_w, base_h, rows, content_h, extra)
+    extra = extra or 0
+    local function need_for(ch) return rows * (ch + P.GRID_TITLE_H + extra + P.GRID_CELL_PAD) + P.GRID_BOTTOM_GAP end
+    if need_for(base_h) <= content_h then return base_w, base_h end
+    if rows <= 2 then
+        local w = math.floor(base_w * 0.9)
+        return w, math.floor(w * 1.45)
+    end
+    local per_row = math.floor((content_h - P.GRID_BOTTOM_GAP) / rows)
+    local h = math.max(40, math.min(base_h, per_row - P.GRID_TITLE_H - extra - P.GRID_CELL_PAD))
+    return math.floor(h / 1.45), h
+end
 
 local function rebuild()
     require("ui.main_widget").show("browse")
@@ -175,6 +195,70 @@ local function prefetch_missing_covers(source_id, novels)
     end)
 end
 
+-- Variante multi-sources (recherche globale) : entries = { {source_id, novel}, ... }.
+local function prefetch_entries_covers(entries)
+    local missing = {}
+    for _, e in ipairs(entries) do
+        local sid, novel = e.source_id, e.novel
+        local key  = novel_key(sid, novel)
+        local path = novel.path or novel.sourceUrl or ""
+        if novel.cover and novel.cover ~= "" and not _cover_prefetch_done[key] then
+            if not require("core.db").loadCoverCache(sid, path)
+                or tostring(novel.cover):match("^local:") then
+                table.insert(missing, e)
+            end
+        end
+    end
+    if #missing == 0 then return end
+
+    _prefetch_token = _prefetch_token + 1
+    local my_token = _prefetch_token
+
+    Online.run(function()
+        if my_token ~= _prefetch_token then return end
+        local loading = InfoMessage:new{ text = T("Chargement des couvertures…") }
+        UIManager:show(loading)
+        local function fetch(e)
+            local novel = e.novel
+            local site = (ExtMgr.getMeta(e.source_id) or {}).site
+            return Covers.prefetchRaw(e.source_id, novel.path or novel.sourceUrl or "", novel.cover, site)
+        end
+        local Parallel = require("core.parallel")
+        if Parallel.available() then
+            local jobs = {}
+            for _, e in ipairs(missing) do
+                jobs[#jobs + 1] = function() fetch(e) end
+                _cover_prefetch_done[novel_key(e.source_id, e.novel)] = true
+            end
+            local started = Parallel.run(jobs, function()
+                UIManager:close(loading)
+                if my_token == _prefetch_token then rebuild() end
+            end, 25)
+            if started then return end
+        end
+        local idx, fails = 0, 0
+        local function step()
+            if my_token ~= _prefetch_token then UIManager:close(loading); return end
+            idx = idx + 1
+            local e = missing[idx]
+            if not e then UIManager:close(loading); rebuild(); return end
+            local got = fetch(e)
+            _cover_prefetch_done[novel_key(e.source_id, e.novel)] = true
+            fails = got and 0 or (fails + 1)
+            if fails >= 2 then
+                for k = idx + 1, #missing do
+                    _cover_prefetch_done[novel_key(missing[k].source_id, missing[k].novel)] = true
+                end
+                UIManager:close(loading)
+                rebuild()
+                return
+            end
+            UIManager:scheduleIn(0.02, step)
+        end
+        UIManager:scheduleIn(0.05, step)
+    end)
+end
+
 -- Clavier propre à une source : une extension peut déclarer
 --   ext.keyboardLayouts = { "zh_CN", "zh" }   -- par ordre de préférence
 -- (codes de disposition du clavier virtuel de KOReader : zh_CN = pinyin,
@@ -224,13 +308,26 @@ local function open_search()
         buttons    = {{
             { text = T("Annuler"), callback = function() UIManager:close(dlg) end },
             {
-                text             = T("Rechercher"),
+                text     = T("Auteur"),
+                callback = function()
+                    local term = dlg:getInputText()
+                    UIManager:close(dlg)
+                    if term and term ~= "" then
+                        Browse._search      = term
+                        Browse._search_mode = "author"
+                        Browse.fetchAndShow(sid, 1, term)
+                    end
+                end,
+            },
+            {
+                text             = T("Titre"),
                 is_enter_default = true,
                 callback         = function()
                     local term = dlg:getInputText()
                     UIManager:close(dlg)
                     if term and term ~= "" then
-                        Browse._search = term
+                        Browse._search      = term
+                        Browse._search_mode = nil
                         Browse.fetchAndShow(sid, 1, term)
                     end
                 end,
@@ -259,8 +356,87 @@ local function norm_title(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-function Browse.globalSearch(term)
+-- Distance de Levenshtein bornée (octets) : renvoie true si a et b diffèrent d'au
+-- plus `maxd` éditions. Sert à tolérer une faute de frappe (« shadw slave »).
+local function within_edits(a, b, maxd)
+    local la, lb = #a, #b
+    if math.abs(la - lb) > maxd then return false end
+    if la == 0 or lb == 0 then return math.max(la, lb) <= maxd end
+    local prev, cur = {}, {}
+    for j = 0, lb do prev[j] = j end
+    for i = 1, la do
+        cur[0] = i
+        local row_min = cur[0]
+        local ca = a:byte(i)
+        for j = 1, lb do
+            local cost = (ca == b:byte(j)) and 0 or 1
+            local v = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            cur[j] = v
+            if v < row_min then row_min = v end
+        end
+        if row_min > maxd then return false end
+        prev, cur = cur, prev
+    end
+    return prev[lb] <= maxd
+end
+
+-- Score de correspondance entre un texte (titre ou auteur) et le terme saisi :
+--   4 = identique (espaces/ponctuation ignorés : « Sailormoon » = « Sailor Moon »)
+--   3 = le texte contient le terme (« sailor » → « Sailor Moon »)
+--   2 = tous les mots du terme sont présents, dans n'importe quel ordre
+--   1 = faute de frappe légère
+--   0 = aucune correspondance
+local function match_score(text, term)
+    local nt, nq = norm_title(text), norm_title(term)
+    if nq == "" or nt == "" then return 0 end
+    if nt == nq then return 4 end
+    local ct = nt:gsub("%s+", "")
+    local cq = nq:gsub("%s+", "")
+    if ct == cq then return 4 end
+    if ct:find(cq, 1, true) then return 3 end
+    local all_words = true
+    for w in nq:gmatch("%S+") do
+        if not nt:find(w, 1, true) then all_words = false; break end
+    end
+    if all_words then return 2 end
+    if #cq >= 5 and within_edits(ct, cq, (#cq >= 9) and 2 or 1) then return 1 end
+    return 0
+end
+
+-- Requêtes envoyées au site pour un terme : le terme tel quel, puis (seulement si
+-- rien n'a été trouvé) une version raccourcie — « sailormoon » → « sailor » — car
+-- la recherche des sites ne trouve pas « Sailor Moon » avec « sailormoon ».
+local function query_variants(term)
+    local variants = { term }
+    local chars = {}
+    for ch in term:gmatch("[%z\1-\127\194-\244][\128-\191]*") do chars[#chars + 1] = ch end
+    if term:find("%s") then
+        -- Plusieurs mots : on essaie chaque mot seul (« shadw slave » → « shadw », « slave »),
+        -- car la faute de frappe n'est souvent que dans l'un d'eux.
+        local n = 0
+        for w in term:gmatch("%S+") do
+            if #w >= 4 and n < 3 then variants[#variants + 1] = w; n = n + 1 end
+        end
+    elseif #chars >= 6 then
+        local n = math.max(4, math.floor(#chars * 0.6))
+        variants[#variants + 1] = table.concat(chars, "", 1, n)
+    end
+    return variants
+end
+
+-- Lance la recherche d'une source selon le mode (titre / auteur).
+local function source_search(ext, q, mode)
+    if mode == "author" and ext.searchByAuthor then
+        return ext:searchByAuthor(q, 1)
+    end
+    return ext.searchNovels(ext, q, 1)
+end
+
+function Browse.globalSearch(term, mode)
     if not term or term == "" then return end
+    term = term:gsub("%*", ""):gsub("^%s+", ""):gsub("%s+$", "")   -- « sailor* » = « sailor »
+    if term == "" then return end
+    mode = (mode == "author") and "author" or nil
     local sources = ExtMgr.visible()
     if #sources == 0 then
         local msg = (#ExtMgr.installed() == 0)
@@ -278,23 +454,28 @@ function Browse.globalSearch(term)
 
         local results, failed = {}, 0
         local i, progress = 0, nil
-        -- Le terme ne change pas pendant la recherche : éviter de le
-        -- normaliser à nouveau pour chaque source.
-        local wanted = norm_title(term)
 
         local function finish()
             if progress then UIManager:close(progress); progress = nil end
             if #results == 0 then
                 UIManager:show(InfoMessage:new{
-                    text = T("Aucun titre exactement égal à « ") .. term .. T(" »")
-                        .. (failed > 0 and ("\n(" .. failed .. T(" source(s) en erreur)")) or ""),
+                    text = (mode == "author" and T("Aucun auteur correspondant à « ") or T("Aucun résultat pour « "))
+                        .. term .. T(" »")
+                        .. (failed > 0 and (" \n(" .. failed .. T(" source(s) en erreur)")) or ""),
                     timeout = 4,
                 })
                 return
             end
+            -- Meilleures correspondances d'abord (identique > contient > mots > faute de frappe).
+            for idx, r in ipairs(results) do r._idx = idx end
+            table.sort(results, function(a, b)
+                if a.score ~= b.score then return a.score > b.score end
+                return a._idx < b._idx
+            end)
             Browse._state    = "global"
             Browse._gresults = results
             Browse._gterm    = term
+            Browse._gmode    = mode
             Browse._gpage    = 1
             if failed > 0 then
                 UIManager:show(InfoMessage:new{ text = failed .. T(" source(s) en erreur ignorée(s)."), timeout = 3 })
@@ -320,24 +501,36 @@ function Browse.globalSearch(term)
                 end
                 local ext = ExtMgr.get(m.id)
                 if ext and ext.searchNovels then
-                    local ok, res = pcall(ext.searchNovels, ext, term, 1)
-                    if ok and res then
-                        local novels = res.novels or res
-                        -- Recherche globale : uniquement les titres EXACTEMENT
-                        -- égaux au terme saisi (ex. « shadow slave » ne ramène
-                        -- pas « shadow »… et inversement).
-                        local kept = 0
-                        for n = 1, #novels do
-                            local nv = novels[n]
-                            if norm_title(nv.name or nv.title) == wanted then
-                                table.insert(results, { source_id = m.id, source_name = m.name or m.id, novel = nv })
-                                kept = kept + 1
-                                if kept >= MAX_PER_SOURCE then break end
+                    local kept, seen, errored = 0, {}, false
+                    for _, q in ipairs(query_variants(term)) do
+                        local ok, res = pcall(source_search, ext, q, mode)
+                        if ok and res then
+                            local novels = res.novels or res
+                            for n = 1, #novels do
+                                local nv = novels[n]
+                                local key = nv.path or nv.sourceUrl or nv.name or nv.title
+                                if not seen[key] then
+                                    local score
+                                    if mode == "author" then
+                                        score = match_score(nv.author or nv.subtitle or "", term)
+                                    else
+                                        score = match_score(nv.name or nv.title or "", term)
+                                    end
+                                    if score > 0 then
+                                        seen[key] = true
+                                        table.insert(results, { source_id = m.id, source_name = m.name or m.id, novel = nv, score = score })
+                                        kept = kept + 1
+                                        if kept >= MAX_PER_SOURCE then break end
+                                    end
+                                end
                             end
+                        else
+                            errored = true
                         end
-                    else
-                        failed = failed + 1
+                        -- Résultat trouvé (ou source en erreur) : pas de requête de secours.
+                        if kept > 0 or errored then break end
                     end
+                    if errored and kept == 0 then failed = failed + 1 end
                 end
                 UIManager:scheduleIn(0.05, step)
             end)
@@ -351,11 +544,19 @@ function Browse.globalSearchPrompt()
     local dlg
     dlg = InputDialog:new{
         title      = T("Rechercher dans toutes les sources") .. ExtMgr.langTitleSuffix(),
-        input_hint = T("Titre du roman..."),
+        input_hint = T("Titre ou auteur…"),
         buttons    = {{
             { text = T("Annuler"), callback = function() UIManager:close(dlg) end },
             {
-                text             = T("Rechercher"),
+                text     = T("Auteur"),
+                callback = function()
+                    local term = dlg:getInputText()
+                    UIManager:close(dlg)
+                    if term and term ~= "" then Browse.globalSearch(term, "author") end
+                end,
+            },
+            {
+                text             = T("Titre"),
                 is_enter_default = true,
                 callback         = function()
                     local term = dlg:getInputText()
@@ -370,27 +571,74 @@ end
 
 local function build_global_rows()
     local res = Browse._gresults
-    local cap = math.max(1, math.floor(P.CONTENT_H_NAV / P.ROW_H))
-    local max_pages = math.max(1, math.ceil(#res / cap))
+    local use_grid = Settings:get("covers_browse") and true or false
+    local rows = {}
+    local cap, max_pages
+
+    if use_grid then
+        local GRID_ROWS = browse_grid_rows()
+        cap = P.GRID_COLS * GRID_ROWS
+    else
+        cap = math.max(1, math.floor(P.CONTENT_H_NAV / P.ROW_H))
+    end
+    max_pages = math.max(1, math.ceil(#res / cap))
     if Browse._gpage > max_pages then Browse._gpage = max_pages end
     if Browse._gpage < 1 then Browse._gpage = 1 end
-
-    local rows  = {}
     local first = (Browse._gpage - 1) * cap + 1
-    for i = first, math.min(#res, first + cap - 1) do
-        local r = res[i]
-        table.insert(rows, P.makeRow(r.novel.name or r.novel.title or "?", {
-            mandatory = r.source_name,
-            callback  = function()
-                if Browse.on_novel_tap then Browse.on_novel_tap(r.source_id, r.novel) end
-            end,
-        }))
+
+    if use_grid then
+        local GRID_ROWS = browse_grid_rows()
+        local content_h = P.CONTENT_H_NAV
+        local function cell_and_need(cover_h)
+            local cell_h = cover_h + P.GRID_TITLE_H + P.GRID_SUB_H + P.GRID_CELL_PAD
+            return cell_h, GRID_ROWS * cell_h + P.GRID_BOTTOM_GAP
+        end
+        local cover_w, cover_h = fit_cover(P.GRID_COVER_DISP_W, P.GRID_COVER_DISP_H, GRID_ROWS, content_h, P.GRID_SUB_H)
+        local cell_h = cell_and_need(cover_h)
+
+        local page_entries, items = {}, {}
+        for i = first, math.min(#res, first + cap - 1) do
+            local r = res[i]
+            page_entries[#page_entries + 1] = r
+            local path = r.novel.path or r.novel.sourceUrl or ""
+            local cover_bb = Covers.get(r.source_id, path, nil, nil, cover_w, cover_h)
+            if cover_bb then table.insert(_cover_bbs, cover_bb) end
+            local who = (Browse._gmode == "author") and (r.novel.author or r.novel.subtitle) or nil
+            table.insert(items, {
+                title    = r.novel.name or r.novel.title or "?",
+                subtitle = (who and who ~= "") and (who .. " · " .. r.source_name) or r.source_name,
+                cover_bb = cover_bb,
+                cover_w  = cover_w,
+                cover_h  = cover_h,
+                cell_h   = cell_h,
+                callback = function()
+                    if Browse.on_novel_tap then Browse.on_novel_tap(r.source_id, r.novel) end
+                end,
+            })
+        end
+        table.insert(rows, P.makeCoverGrid(items, cell_h * math.ceil(#items / P.GRID_COLS)))
+        prefetch_entries_covers(page_entries)
+    else
+        for i = first, math.min(#res, first + cap - 1) do
+            local r = res[i]
+            local who = (Browse._gmode == "author") and (r.novel.author or r.novel.subtitle) or nil
+            table.insert(rows, P.makeRow(r.novel.name or r.novel.title or "?", {
+                mandatory = (who and who ~= "") and (who .. "  ·  " .. r.source_name) or r.source_name,
+                callback  = function()
+                    if Browse.on_novel_tap then Browse.on_novel_tap(r.source_id, r.novel) end
+                end,
+            }))
+        end
     end
 
     local nav = {
         page        = Browse._gpage,
         max_pages   = max_pages,
         show_visual = true,
+        on_jump = function(n)
+            Browse._gpage = math.max(1, math.min(max_pages, math.floor(tonumber(n) or 1)))
+            rebuild()
+        end,
         on_prev = Browse._gpage > 1 and function() Browse._gpage = Browse._gpage - 1; rebuild() end or nil,
         on_next = Browse._gpage < max_pages and function() Browse._gpage = Browse._gpage + 1; rebuild() end or nil,
     }
@@ -572,7 +820,9 @@ local function result_title()
     if xe and xe.listTitle then return xe:listTitle() end
 
     if is_search then
-        return (meta.name or Browse._source_id) .. "  —  \"" .. Browse._search .. "\""
+        return (meta.name or Browse._source_id) .. "  —  "
+            .. (Browse._search_mode == "author" and (T("auteur") .. " : ") or "")
+            .. "\"" .. Browse._search .. "\""
     end
 
     -- Demandé (2026-09-15) : plus de récapitulatif des filtres à droite du nom
@@ -648,7 +898,6 @@ end
 -- l'écran peut réellement afficher — pas de page à moitié vide, pas de récupérations gaspillées.
 -- Fixé à 2 rangées × P.GRID_COLS (3) = 6 romans par page en mode grille de couvertures,
 -- indépendamment du nombre de rangées qui tiendraient autrement dans la hauteur de l'écran.
-local BROWSE_GRID_ROWS = 2
 
 -- Couvertures en grille, sauf pour les sources marquées `listMode` (ex. AO3 :
 -- une ligne de texte par roman).
@@ -663,20 +912,36 @@ local function is_rich(source_id)
     return source_id and (ExtMgr.getMeta(source_id) or {}).richList and true or false
 end
 
+-- Hauteur de contenu des listes : celle de la barre « Page N » est réservée
+-- quand l'indicateur de page est activé dans les réglages.
+local function list_content_h()
+    return P.pageIndicatorOn() and P.CONTENT_H_NAV or P.CONTENT_H
+end
+
+-- Mode liste avec miniatures : couvertures activées + réglage « Mode liste · Parcourir ».
+-- Jamais pour les sources à lignes « riches » (elles ont déjà leur propre liste).
+local function cover_list_on(source_id)
+    return covers_on(source_id) and Settings:get("browse_list_mode") and not is_rich(source_id)
+end
+
 local function page_capacity(source_id)
     if is_rich(source_id) then
-        return math.max(1, math.floor(P.CONTENT_H_NAV / P.SOURCE_ROW_H))
+        return math.max(1, math.floor(list_content_h() / P.SOURCE_ROW_H))
+    end
+    if cover_list_on(source_id) then
+        return math.max(1, math.floor(list_content_h() / P.LIST_COVER_ROW_H))
     end
     if covers_on(source_id) then
-        return P.GRID_COLS * BROWSE_GRID_ROWS
+        return P.GRID_COLS * browse_grid_rows()
     else
-        return math.max(1, math.floor(P.CONTENT_H_NAV / P.ROW_H))
+        return math.max(1, math.floor(list_content_h() / P.ROW_H))
     end
 end
 
 local function result_nav(source_id, page)
     return {
-        page    = page,
+        page        = page,
+        show_visual = P.pageIndicatorOn() or nil,
         on_prev = page > 1 and function()
             Browse.fetchAndShow(source_id, page - 1, Browse._search)
         end or nil,
@@ -694,7 +959,7 @@ local function build_novel_list_rows()
     local rows      = {}
 
     local rich = is_rich(source_id)
-    local max_novel_rows = math.max(1, math.floor(P.CONTENT_H_NAV / (rich and P.SOURCE_ROW_H or P.ROW_H)))
+    local max_novel_rows = math.max(1, math.floor(list_content_h() / (rich and P.SOURCE_ROW_H or P.ROW_H)))
 
     if #novels == 0 then
         table.insert(rows, P.makeRow(T("Aucun résultat"), { dim = true, callback = function() end }))
@@ -742,7 +1007,8 @@ local function build_novel_grid_rows()
     -- Espace dispo pour la grille, sans jamais toucher à P.CONTENT_H_NAV (donc jamais
     -- à P.TAB_H / la barre Bibliothèque / Parcourir / Sources en bas) — même logique de
     -- dernier recours que Bibliothèque (build_grid_rows dans library.lua).
-    local content_h = P.CONTENT_H_NAV
+    local BROWSE_GRID_ROWS = browse_grid_rows()
+    local content_h = list_content_h()
 
     local function cell_and_need(cover_h)
         local cell_h = cover_h + P.GRID_TITLE_H + P.GRID_CELL_PAD
@@ -774,8 +1040,8 @@ local function build_novel_grid_rows()
     -- 2) Dernier recours seulement : les 2 rangées à taille normale ne tiennent pas
     -- dans l'espace dispo → on réduit l'affichage de toutes les couvertures de la page.
     if need > content_h and not fill then
-        browse_cover_w = math.floor(browse_cover_w * 0.9)
-        browse_cover_h = math.floor(browse_cover_w * 1.45)
+        -- Ajustement exact (comme la Bibliothèque) : fait tenir toutes les rangées choisies.
+        browse_cover_w, browse_cover_h = fit_cover(browse_cover_w, browse_cover_h, BROWSE_GRID_ROWS, content_h)
         browse_cell_h  = cell_and_need(browse_cover_h)
     end
 
@@ -806,6 +1072,47 @@ local function build_novel_grid_rows()
 
     local grid = P.makeCoverGrid(items, browse_cell_h * math.ceil(#page_novels / P.GRID_COLS))
     local rows = { grid }
+
+    prefetch_missing_covers(source_id, page_novels)
+
+    return rows, result_title(), result_nav(source_id, Browse._page)
+end
+
+-- ── Rendu en liste avec miniatures (mode liste, couvertures activées) ────────
+
+local function build_novel_cover_list_rows()
+    free_covers()
+
+    local source_id = Browse._source_id
+    local novels    = Browse._novels
+
+    if #novels == 0 then
+        local rows = {}
+        table.insert(rows, P.makeRow(T("Aucun résultat"), { dim = true, callback = function() end }))
+        return rows, result_title(), nil
+    end
+
+    local max_per_page = math.max(1, math.floor(list_content_h() / P.LIST_COVER_ROW_H))
+    local page_novels  = {}
+    for i = 1, math.min(#novels, max_per_page) do
+        table.insert(page_novels, novels[i])
+    end
+
+    local cw, ch = P.listCoverSize()
+    local rows = {}
+    for _, novel in ipairs(page_novels) do
+        local path     = novel.path or novel.sourceUrl or ""
+        local cover_bb = Covers.get(source_id, path, nil, nil, cw, ch)
+        if cover_bb then table.insert(_cover_bbs, cover_bb) end
+
+        table.insert(rows, P.makeCoverListRow(novel.name or novel.title or "?", {
+            cover_bb = cover_bb,
+            subtitle = novel.author,
+            callback = function()
+                if Browse.on_novel_tap then Browse.on_novel_tap(source_id, novel) end
+            end,
+        }))
+    end
 
     prefetch_missing_covers(source_id, page_novels)
 
@@ -944,6 +1251,15 @@ function Browse.build_fandom_rows()
     local function add(w, h) blocks[#blocks + 1] = { w = w, h = h, header = false } return blocks[#blocks] end
     -- Barre de recherche de fandoms (la loupe du bandeau cherche, elle, des œuvres).
     add(P.makeSearchBar(T("Rechercher un fandom…"), search_fandom_prompt), P.SEARCH_BAR_BLOCK_H)
+    -- Filtre de catégorie (Manga / Livres / Comics…) : seulement pour les sources qui le déclarent
+    -- (FanFiction.Net) et jamais dans les sous-vues (résultats de recherche, case « All »).
+    if ext and ext.homeSections and not Browse._fandom_sub then
+        local cw, ch = P.makeChipBar(ext:homeSections(), ext:getHomeSection(), function(id)
+            ext:setHomeSection(id)
+            Browse.openFandoms()
+        end)
+        add(cw, ch)
+    end
     if Browse._fandom_sub then
         add(P.makeRow("‹ " .. T("Fandoms"), { bold = true, callback = Browse.openFandoms }), P.ROW_H)
     elseif Browse._fandoms_fallback then
@@ -1023,7 +1339,9 @@ function Browse.build_rows()
         free_covers()
         rows, title, nav, actions = Browse.build_fandom_rows()
     elseif Browse._state == "list" then
-        if covers_on(Browse._source_id) then
+        if cover_list_on(Browse._source_id) then
+            rows, title, nav = build_novel_cover_list_rows()
+        elseif covers_on(Browse._source_id) then
             rows, title, nav = build_novel_grid_rows()
         else
             free_covers()
@@ -1067,7 +1385,7 @@ function Browse.build_rows()
             on_search    = Browse.globalSearchPrompt,
             -- Changer de langue relance la même recherche sur les nouvelles sources.
             on_lang      = function()
-                LangFilter.show(function() Browse.globalSearch(Browse._gterm) end)
+                LangFilter.show(function() Browse.globalSearch(Browse._gterm, Browse._gmode) end)
             end,
             on_logo_tap  = back_to_picker,
             on_title_tap = back_to_picker,
@@ -1098,6 +1416,8 @@ function Browse.fetchAndShow(source_id, page, search_term)
         Browse._page_start = { [1] = 1 }
         Browse._page_buffer = {}
     end
+    -- Sans terme, pas de mode de recherche (retour à « Populaire »).
+    if not search_term or search_term == "" then Browse._search_mode = nil end
 
     -- Pages déjà affichées : on les resert telles quelles (retour en arrière sans
     -- re-télécharger ni décaler les romans mis en réserve d'une page à l'autre).
@@ -1169,10 +1489,31 @@ function Browse.fetchAndShow(source_id, page, search_term)
                 fetches = fetches + 1
                 local novels
                 if search_term and search_term ~= "" then
-                    local ok, res = pcall(ext.searchNovels, ext, search_term, src_page, { filters = search_filters })
+                    local by_author = (Browse._search_mode == "author")
+                    local ok, res
+                    if by_author and ext.searchByAuthor then
+                        ok, res = pcall(ext.searchByAuthor, ext, search_term, src_page, { filters = search_filters })
+                    else
+                        ok, res = pcall(ext.searchNovels, ext, search_term, src_page, { filters = search_filters })
+                    end
                     if ok and res then
                         novels = res.novels or res
                         blocked_reason = blocked_reason or res.error
+                        -- Source sans recherche par auteur dédiée : on garde les résultats
+                        -- dont l'auteur correspond (si la source indique l'auteur dans ses listes).
+                        if by_author and not ext.searchByAuthor and novels then
+                            local has_author = false
+                            for _, nv in ipairs(novels) do
+                                if nv.author and nv.author ~= "" then has_author = true; break end
+                            end
+                            if has_author then
+                                local kept = {}
+                                for _, nv in ipairs(novels) do
+                                    if match_score(nv.author or "", search_term) > 0 then kept[#kept + 1] = nv end
+                                end
+                                novels = kept
+                            end
+                        end
                     else
                         err = tostring(res)
                     end
@@ -1241,6 +1582,18 @@ function Browse.fetchAndShow(source_id, page, search_term)
             rebuild()
         end)
     end)
+end
+
+-- Appelé quand la taille de la grille change : les pages en cache ne contiennent
+-- plus le bon nombre de romans, on repart du sélecteur de source.
+function Browse.resetPaging()
+    Browse._page_cache  = {}
+    Browse._page_start  = { [1] = 1 }
+    Browse._page_buffer = {}
+    Browse._page        = 1
+    Browse._state       = "picker"
+    Browse._search      = nil
+    Browse._search_mode = nil
 end
 
 function Browse.close()

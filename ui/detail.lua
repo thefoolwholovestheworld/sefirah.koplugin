@@ -8,6 +8,7 @@ local T = require("core.i18n").T
 local UIManager   = require("ui/uimanager")
 local Blitbuffer  = require("ffi/blitbuffer")
 local InfoMessage = require("ui/widget/infomessage")
+local ConfirmBox   = require("ui/widget/confirmbox")
 local InputDialog = require("ui/widget/inputdialog")
 local TextViewer  = require("ui/widget/textviewer")
 local Online      = require("core.online")
@@ -857,7 +858,7 @@ local function start_manga_download(info, ext, chapters)
         if popup then UIManager:close(popup); popup = nil end
         local msg = T("Téléchargement terminé.")
         if n_failed > 0 then
-            msg = string.format("%d / %d chapitres téléchargés, %d en échec (réessaie pour reprendre).",
+            msg = string.format(T("%d / %d chapitres téléchargés, %d en échec (réessaie pour reprendre)."),
                 total - n_failed, total, n_failed)
         end
         UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
@@ -886,6 +887,29 @@ local function start_manga_download(info, ext, chapters)
     Online.run(function() step(1) end)
 end
 
+-- Mangas : les chapitres vont dans la même file d'attente que les romans (core/dlqueue.lua) :
+-- ils apparaissent dans « File d'attente de téléchargement », se poursuivent pendant la lecture
+-- et ne font plus apparaître de popup à chaque nouveau chapitre (notifications discrètes).
+-- Repli sur l'ancien téléchargement direct si la file est indisponible.
+local function queue_manga_download(info, ext, chapters)
+    local ok_q, Dlq = pcall(require, "core.dlqueue")
+    if ok_q then
+        local pos, pos_by_path = {}, {}
+        for i, ch in ipairs(_all_chapters) do
+            pos[ch] = i
+            if ch.path then pos_by_path[ch.path] = i end
+        end
+        local ok_e, err = pcall(Dlq.enqueue, _source_id, info.path or "",
+            info.name or info.title or info.path or "manga", chapters, {
+                kind = "manual", manga = true,
+                index_of = function(ch) return pos[ch] or pos_by_path[ch.path] end,
+            })
+        if ok_e then return end
+        require("logger").warn("Sefirah/Detail: file de téléchargement indisponible (manga) :", tostring(err))
+    end
+    return start_manga_download(info, ext, chapters)
+end
+
 local function start_download(info, chapters)
     local ext = ExtMgr.get(_source_id)
     if not ext or #chapters == 0 then
@@ -893,11 +917,11 @@ local function start_download(info, chapters)
         return
     end
     if ext.type == "manga" then
-        return start_manga_download(info, ext, chapters)
+        return queue_manga_download(info, ext, chapters)
     end
     -- Romans : les chapitres vont dans la file d'attente (core/dlqueue.lua). Elle
     -- travaille en arrière-plan, reprend après une coupure réseau et laisse
-    -- l'écran libre. Mangas : on garde l'ancien téléchargement direct.
+    -- l'écran libre (les mangas passent aussi par la file, voir ci-dessus).
     if ext.type ~= "manga" then
         local ok_q, Dlq = pcall(require, "core.dlqueue")
         if ok_q then
@@ -1300,6 +1324,102 @@ local function show_source_menu(info)
     end)
 end
 
+-- Vérifie les chapitres déjà téléchargés (pages tronquées / zones grises, fichiers vides)
+-- et propose de retélécharger ceux qui sont abîmés.
+local function verify_downloads(info)
+    local ext = ExtMgr.get(_source_id)
+    if not ext then return end
+    local is_manga = ext.type == "manga"
+    local novel_title = info.name or info.title or info.path or "manga"
+    local novel_path = info.path or ""
+    local Manga = is_manga and require("core.manga") or nil
+    local entry = (not is_manga) and Cache.getNovelEntry(_source_id, novel_path) or nil
+
+    local todo = {}
+    for i, ch in ipairs(_all_chapters) do
+        if ch.locked ~= true then
+            if is_manga then
+                if Manga.isDownloaded(novel_title, ch, i) then todo[#todo + 1] = { ch = ch, idx = i } end
+            else
+                local key = Cache.chapterKey(ch)
+                if entry and entry.chapters and entry.chapters[key] then todo[#todo + 1] = { ch = ch, idx = i, key = key } end
+            end
+        end
+    end
+    if #todo == 0 then
+        UIManager:show(InfoMessage:new{ text = T("Aucun chapitre téléchargé à vérifier."), timeout = 3 })
+        return
+    end
+
+    local my_fetch_id = _fetch_id
+    local bad, popup = {}, nil
+    local function say(text)
+        if popup then UIManager:close(popup) end
+        popup = InfoMessage:new{ text = text, timeout = 60 }
+        UIManager:show(popup)
+        UIManager:forceRePaint()
+    end
+
+    local function redownload()
+        for _, b in ipairs(bad) do
+            if is_manga then Manga.removeChapterFile(novel_title, b.ch, b.idx) end
+        end
+        local chs = {}
+        for _, b in ipairs(bad) do chs[#chs + 1] = b.ch end
+        if is_manga then return queue_manga_download(info, ext, chs) end
+        -- Romans : retéléchargement séquentiel (force = on remplace le fichier abîmé).
+        local n_failed = 0
+        local function step(k)
+            if k > #chs then
+                if popup then UIManager:close(popup); popup = nil end
+                UIManager:show(InfoMessage:new{
+                    text = n_failed > 0 and string.format(T("%d chapitre(s) n'ont pas pu être retéléchargés."), n_failed)
+                        or T("Téléchargement terminé."), timeout = 3 })
+                if my_fetch_id == _fetch_id and _panel then Detail.rebuild(info, true) end
+                return
+            end
+            say(string.format(T("Téléchargement %d / %d…"), k, #chs))
+            Cache.downloadChapter(ext, _source_id, novel_path, chs[k], function(ok)
+                if not ok then n_failed = n_failed + 1 end
+                UIManager:scheduleIn(0.2, function() step(k + 1) end)
+            end, true)
+        end
+        Online.run(function() step(1) end)
+    end
+
+    local function finish()
+        if popup then UIManager:close(popup); popup = nil end
+        if #bad == 0 then
+            UIManager:show(InfoMessage:new{
+                text = string.format(T("Tous les chapitres téléchargés sont intacts (%d vérifiés)."), #todo), timeout = 4 })
+            return
+        end
+        UIManager:show(ConfirmBox:new{
+            text = string.format(T("%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"), #bad, #todo),
+            ok_text = T("Retélécharger"),
+            ok_callback = redownload,
+        })
+    end
+
+    local function step(k)
+        if k > #todo then return finish() end
+        say(string.format(T("Vérification… %d / %d"), k, #todo))
+        local t = todo[k]
+        local damaged = false
+        if is_manga then
+            local status = Manga.verifyChapter(novel_title, t.ch, t.idx)
+            damaged = (status == "corrupt")
+        else
+            local html = Cache.getChapterHtml(_source_id, novel_path, t.key)
+            damaged = (not Cache.isChapterCached(_source_id, novel_path, t.key))
+                or html == nil or #(html:gsub("%s", "")) < 50
+        end
+        if damaged then bad[#bad + 1] = t end
+        UIManager:scheduleIn(0.05, function() step(k + 1) end)
+    end
+    UIManager:scheduleIn(0.1, function() step(1) end)
+end
+
 local function show_chapter_actions(info)
     local action_y = P.TITLE_H + P.HAIRLINE + Screen:scaleBySize(50)
     local items = {
@@ -1313,8 +1433,9 @@ local function show_chapter_actions(info)
             n = (ok_n and tonumber(n)) or 0
             return n > 0 and (T("File d'attente de téléchargement") .. " (" .. n .. ")")
                 or T("File d'attente de téléchargement")
-        end)(), function() require("ui.downloads").show() end },
+        end)(), function() local D = require("ui.downloads"); D.show(D) end },
         { T("Exporter"), function() open_export(info) end },
+        { T("Vérifier les chapitres téléchargés"), function() verify_downloads(info) end },
         { T("Vider le cache des chapitres"), function()
             Cache.removeNovel(_source_id, info.path or "")
             local ext_m = ExtMgr.get(_source_id)
@@ -1645,6 +1766,7 @@ local function build_chapters_rows(info)
     local exported_set = get_exported_set(info)
     local rows = {}
     local indices = display_chapter_indices()
+    local _ext_is_manga = (function() local e = ExtMgr.get(_source_id); return e and e.type == "manga" end)() or false
 
     -- Plus de gros bloc d'actions : toute la hauteur libérée est rendue aux chapitres.
     local total_ch = #indices
@@ -1702,7 +1824,16 @@ local function build_chapters_rows(info)
             --   ✓    = chapitre réellement terminé
             --   2/22 = chapitre commencé mais pas terminé
             -- Le cache/téléchargement seul ne déclenche donc plus de ✓.
-            local prefix    = (is_exp and "⇩ " or "")
+            -- ⇩ = exporté en EPUB, ↓ = téléchargé dans le cache du plugin (lisible hors ligne).
+            local is_dl     = false
+            if not is_locked then
+                if _ext_is_manga then
+                    is_dl = require("core.manga").isDownloaded(info.name or info.title or info.path or "manga", ch, i)
+                else
+                    is_dl = Cache.isChapterCached(_source_id, info.path or "", p)
+                end
+            end
+            local prefix    = is_exp and "⇩ " or (is_dl and "↓ " or "")
             local is_selected = _sel_mode and (not is_locked) and sel_is(ch) or false
             -- Date du chapitre (ch.date, rempli par l'extension depuis
             -- publishedAt/createdAt/date/updatedAt selon la source) — combinée

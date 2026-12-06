@@ -35,6 +35,8 @@ local base_dir  = DataStorage:getSettingsDir() .. "/sefirah"
 local file_path = base_dir .. "/dlqueue.json"
 
 local STEP_GAP       = 0.3    -- pause entre deux tranches (l'interface reprend la main)
+local READING_GAP    = 1      -- pause entre deux chapitres de manga quand un lecteur est ouvert
+local READING_WAVE   = 6      -- images téléchargées en même temps quand un lecteur est ouvert (24 sinon)
 local MAX_ATTEMPTS   = 3      -- essais par chapitre (réseau OK) avant de l'abandonner
 local STALL_SLICES   = 3      -- tranches de suite sans aucun succès → on laisse souffler le site
 local STALL_RETRY    = 300    -- secondes d'attente après un blocage du site
@@ -108,8 +110,9 @@ local function ref_of(ch)
 end
 
 -- Copie légère d'un chapitre (le fichier de file reste petit même pour 3000 chapitres).
-local function compact(ch)
+local function compact(ch, index)
     return {
+        index          = finite(index),   -- mangas : position dans la liste (nom du CBZ, comme à la lecture)
         path           = ch.path,
         sourceUrl      = ch.sourceUrl,
         name           = ch.name,
@@ -317,6 +320,17 @@ local function wait_for_network()
     end)
 end
 
+-- Action VOLONTAIRE de l'utilisateur (ajout manuel, « Réessayer », « Reprendre ») : si la liseuse
+-- est hors ligne, on demande le Wi-Fi (comme le reste de Sefirah). Jamais appelé pour les
+-- téléchargements d'avance (kind « auto ») ni au démarrage : la file ne rallume pas le Wi-Fi toute seule.
+local function wake_wifi()
+    if network_ok(false) then return end
+    local ok, Online = pcall(require, "core.online")
+    if ok and Online and Online.run then
+        pcall(Online.run, function() schedule(0.5) end)
+    end
+end
+
 -- Prochain réveil quand toutes les tâches sont en attente (blocage d'un site).
 local function wake_later()
     local q = load_q()
@@ -360,7 +374,18 @@ local function finish_slice(job, slice, results)
     job.done = prev_done + n_ok
 
     local stalled = false
-    if any_fail then
+    local no_space = false
+    for i = 1, #slice do
+        local r = results[i]
+        if r and not r.ok and r.err == "no_space" then no_space = true end
+    end
+    if no_space then
+        -- Stockage plein : inutile de réessayer en boucle. Les chapitres restent dans la tâche.
+        for i = #retry, 1, -1 do table.insert(rest, 1, retry[i]) end
+        job.state = "failed"
+        job.error = "no_space"
+        job.retry_at = nil
+    elseif any_fail then
         local online = network_ok(true)
         if not online then
             -- Coupure : on remet les chapitres en tête, sans compter d'essai.
@@ -423,7 +448,13 @@ local function finish_slice(job, slice, results)
     else
         if job.state == "running" then job.state = "queued" end
         recount(job)
-        if stalled and (job.stalls or 0) >= MAX_STALLS then
+        if no_space then
+            if job.kind == "auto" then remove_job(job) end
+            toast(string.format(tr("%s : stockage plein, téléchargement arrêté. Libère de l'espace puis réessaie depuis la file d'attente."),
+                cut(job.novel_name or job.novel_path, 24)), 5, true)
+            save_q()
+            notify("state", job)
+        elseif stalled and (job.stalls or 0) >= MAX_STALLS then
             -- Plusieurs blocages de suite : on s'arrête là, l'utilisateur relancera.
             job.state = "failed"
             job.error = "stalled"
@@ -446,9 +477,11 @@ local function finish_slice(job, slice, results)
             toast(string.format(tr("Téléchargement : %s — %d/%d"),
                 cut(job.novel_name or job.novel_path, 24), job.done, job.total), 2)
         end
-        -- Un évènement de progression tous les 10 chapitres (la fiche se redessine à ce rythme).
+        -- Un évènement de progression tous les 10 chapitres (la fiche se redessine à ce rythme) ;
+        -- mangas : à chaque chapitre (un chapitre prend longtemps, les coches « ✓ » suivent).
         local last = _last_event[job] or 0
-        if math.floor(job.done / 10) > math.floor(last / 10) then
+        local every = job.is_manga and 1 or 10
+        if math.floor(job.done / every) > math.floor(last / every) then
             _last_event[job] = job.done
             notify("progress", job)
         end
@@ -456,15 +489,16 @@ local function finish_slice(job, slice, results)
 end
 
 -- Télécharge UN chapitre de manga en pages d'images (CBZ), comme à la lecture.
--- Le numéro de chapitre sert au nom du CBZ : il doit correspondre à celui de la lecture,
+-- La position du chapitre sert au nom du CBZ : elle doit correspondre à celle de la lecture,
 -- sinon le chapitre serait téléchargé une seconde fois.
-local function run_manga_chapter(ext, job, ch, on_done)
+local function run_manga_chapter(ext, job, ch, on_done, wave)
     local ok_m, Manga = pcall(require, "core.manga")
     if not ok_m then return on_done(false, "manga_unavailable") end
-    local idx = tonumber(ch.chapter_number) or 1
+    -- Position du chapitre dans la liste (comme ui/mangaopen.lua) ; à défaut, son numéro.
+    local idx = tonumber(ch.index) or tonumber(ch.chapter_number) or 1
     local title = job.novel_name or job.novel_path
     local ok, err = pcall(Manga.download, {
-        ext = ext, chapter = ch, novel_title = title, index = idx,
+        ext = ext, chapter = ch, novel_title = title, index = idx, wave = wave,
         is_cancelled = function() return job.cancelled and true or false end,
         on_done = function(ok_d, value)
             if ok_d then return on_done(true) end
@@ -472,6 +506,20 @@ local function run_manga_chapter(ext, job, ch, on_done)
         end,
     })
     if not ok then on_done(false, tostring(err)) end
+end
+
+-- Un lecteur (Sefirah ou KOReader) est-il ouvert ? Alors on télécharge en douceur.
+local function reader_open()
+    local ok, res = pcall(function()
+        local UIManager_ = require("ui/uimanager")
+        for _, w in ipairs(UIManager_._window_stack or {}) do
+            local wd = w.widget
+            if wd and (wd.name == "sefirah_image_reader" or wd.name == "ReaderUI") then return true end
+        end
+        local okr, ReaderUI = pcall(require, "apps/reader/readerui")
+        return okr and ReaderUI and ReaderUI.instance and true or false
+    end)
+    return ok and res and true or false
 end
 
 -- ── Boucle principale ────────────────────────────────────────────────────────
@@ -537,7 +585,7 @@ step = function()
         if not ok then logger.warn("Sefirah/Dlq: fin de tranche :", tostring(err)) end
         _busy = false
         _cur_job = nil
-        schedule(STEP_GAP)
+        schedule((is_manga and reader_open()) and READING_GAP or STEP_GAP)
     end
 
     -- Garde-fou : une tranche qui ne revient jamais ne doit pas bloquer la file.
@@ -553,7 +601,7 @@ step = function()
         ok_call, call_err = pcall(run_manga_chapter, ext, job, slice[1], function(ok, err)
             results[1] = { ok = ok and true or false, err = err }
             done_cb()
-        end)
+        end, reader_open() and READING_WAVE or nil)
     else
         ok_call, call_err = pcall(Cache.downloadChapters, ext, job.source_id, job.novel_path, slice,
             function(done, _total, ok, err)
@@ -573,6 +621,8 @@ end
 --   opts.kind   "manual" (défaut) ou "auto" (chapitres d'avance)
 --   opts.force  re-télécharge même ce qui est déjà en cache
 --   opts.silent pas de notification de confirmation
+--   opts.manga  mangas : chapitres en pages d'images (CBZ) ; « déjà téléchargé » = CBZ présent
+--   opts.index_of(ch) -> position du chapitre dans la liste (nom du CBZ), pour les mangas
 -- Renvoie : ajoutés, déjà téléchargés, verrouillés, déjà dans la file.
 function Dlq.enqueue(source_id, novel_path, novel_name, chapters, opts)
     opts = opts or {}
@@ -583,6 +633,9 @@ function Dlq.enqueue(source_id, novel_path, novel_name, chapters, opts)
     local kind  = opts.kind or "manual"
 
     local job = find_job(source_id, novel_path, kind)
+    local is_manga = opts.manga and true or false
+    local Manga = is_manga and require("core.manga") or nil
+    local manga_title = novel_name or novel_path
     local present = {}
     if job then
         for _, c in ipairs(job.chapters) do present[ckey(c)] = true end
@@ -598,12 +651,21 @@ function Dlq.enqueue(source_id, novel_path, novel_name, chapters, opts)
             -- chapitre sans adresse : rien à télécharger
         elseif present[key] then
             dup = dup + 1
-        elseif not opts.force and Cache.isChapterCached(source_id, novel_path, key) then
-            cached = cached + 1
         else
-            present[key] = true
-            list[#list + 1] = compact(ch)
-            added = added + 1
+            local idx = is_manga and opts.index_of and opts.index_of(ch) or nil
+            local have
+            if is_manga then
+                have = Manga.isDownloaded(manga_title, ch, idx or tonumber(ch.chapter_number) or 1)
+            else
+                have = Cache.isChapterCached(source_id, novel_path, key)
+            end
+            if have and not opts.force then
+                cached = cached + 1
+            else
+                present[key] = true
+                list[#list + 1] = compact(ch, idx)
+                added = added + 1
+            end
         end
     end
 
@@ -617,7 +679,7 @@ function Dlq.enqueue(source_id, novel_path, novel_name, chapters, opts)
     if not job then
         job = {
             id = q.next_id, source_id = source_id, novel_path = novel_path,
-            novel_name = novel_name or novel_path, kind = kind, state = "queued",
+            novel_name = novel_name or novel_path, kind = kind, state = "queued", is_manga = is_manga or nil,
             done = 0, failed = 0, total = 0, chapters = {}, created_at = os.time(),
         }
         q.next_id = q.next_id + 1
@@ -637,6 +699,7 @@ function Dlq.enqueue(source_id, novel_path, novel_name, chapters, opts)
         toast(msg, 2, true)
     end
     if not q.paused then schedule(0.8) end
+    if not q.paused and kind ~= "auto" and not opts.silent then wake_wifi() end
     return added, cached, locked, dup
 end
 
@@ -733,6 +796,7 @@ function Dlq.resumeAll()
     save_q()
     notify("state")
     schedule(0.3)
+    wake_wifi()
 end
 
 function Dlq.pauseJob(id, paused)
@@ -742,7 +806,7 @@ function Dlq.pauseJob(id, paused)
     if not paused then j.retry_at = nil end
     save_q()
     notify("state", j)
-    if not paused and not load_q().paused then schedule(0.3) end
+    if not paused and not load_q().paused then schedule(0.3); wake_wifi() end
 end
 
 function Dlq.moveFirst(id)
@@ -764,7 +828,7 @@ function Dlq.retryJob(id)
     for _, c in ipairs(j.chapters) do c.attempts = nil end
     save_q()
     notify("state", j)
-    if not load_q().paused then schedule(0.3) end
+    if not load_q().paused then schedule(0.3); wake_wifi() end
 end
 
 -- Annule une tâche : les chapitres déjà téléchargés restent sur la liseuse.
@@ -780,9 +844,15 @@ end
 
 function Dlq.clearDone()
     local q = load_q()
+    -- On retire les tâches terminées, bloquées (« failed ») et les tâches « fantômes »
+    -- (plus aucun chapitre à télécharger mais jamais marquées terminées). Celles qui
+    -- tournent ou attendent encore des chapitres restent.
     local keep = {}
     for _, j in ipairs(q.jobs) do
-        if j.state ~= "done" then keep[#keep + 1] = j end
+        local running = (j.state == "running") and not j.cancelled
+        local dead = j.state == "done" or j.state == "failed"
+            or (not running and #(j.chapters or {}) == 0)
+        if not dead then keep[#keep + 1] = j end
     end
     q.jobs = keep
     save_q()

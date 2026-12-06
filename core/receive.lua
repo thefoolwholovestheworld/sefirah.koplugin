@@ -92,6 +92,10 @@ local function install(p)
         os.remove(bak)
         os.rename(path, bak)
     end
+    -- Le dossier peut manquer (plugin remplacé sans son dossier extensions) : on le recrée.
+    if lfs.attributes(_plugin_dir .. "/extensions", "mode") ~= "directory" then
+        lfs.mkdir(_plugin_dir .. "/extensions")
+    end
     local f = io.open(path, "wb")
     if not f then
         if bak then os.rename(bak, path) end

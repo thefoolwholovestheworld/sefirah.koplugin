@@ -364,6 +364,78 @@ function P.makeSearchBar(hint, callback, value)
     return wrapper
 end
 
+-- ── Barre de puces (filtre de catégorie) ────────────────────────────────────
+-- chips = { { id, label }, … } ; la puce active est noire (texte blanc). Les puces passent à la
+-- ligne suivante quand elles ne tiennent plus en largeur. Renvoie (widget, hauteur).
+P.CHIP_H   = Screen:scaleBySize(40)
+P.CHIP_GAP = Screen:scaleBySize(8)
+
+function P.makeChipBar(chips, active_id, on_select)
+    local face   = Font:getFace("cfont", 16)
+    local border = Screen:scaleBySize(2)
+    local pad_h  = Screen:scaleBySize(14)
+    local avail  = P.W - 2 * P.MARGIN
+
+    local function make_chip(c)
+        local on  = (c.id == active_id)
+        local lbl = TextWidget:new{
+            text    = c.label,
+            face    = face,
+            bold    = on,
+            fgcolor = on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK,
+        }
+        local pad_v = math.max(0, math.floor((P.CHIP_H - 2 * border - lbl:getSize().h) / 2))
+        local frame = FrameContainer:new{
+            bordersize     = border,
+            color          = Blitbuffer.COLOR_BLACK,
+            margin         = 0,
+            padding        = 0,
+            padding_top    = pad_v,
+            padding_bottom = pad_v,
+            padding_left   = pad_h,
+            padding_right  = pad_h,
+            background     = on and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_WHITE,
+            lbl,
+        }
+        return P.wrapTappable(frame, function() if on_select then on_select(c.id) end end)
+    end
+
+    local lines, cur, cur_w = {}, {}, 0
+    for _, c in ipairs(chips or {}) do
+        local w  = make_chip(c)
+        local cw = w:getSize().w
+        if #cur > 0 and cur_w + P.CHIP_GAP + cw > avail then
+            lines[#lines + 1] = cur
+            cur, cur_w = {}, 0
+        end
+        if #cur > 0 then
+            cur[#cur + 1] = HorizontalSpan:new{ width = P.CHIP_GAP }
+            cur_w = cur_w + P.CHIP_GAP
+        end
+        cur[#cur + 1] = w
+        cur_w = cur_w + cw
+    end
+    if #cur > 0 then lines[#lines + 1] = cur end
+
+    local vg = { align = "left" }
+    for i, parts in ipairs(lines) do
+        if i > 1 then vg[#vg + 1] = VerticalSpan:new{ width = P.CHIP_GAP } end
+        vg[#vg + 1] = HorizontalGroup:new(parts)
+    end
+    local outer = FrameContainer:new{
+        bordersize     = 0,
+        margin         = 0,
+        padding        = 0,
+        padding_left   = P.MARGIN,
+        padding_right  = P.MARGIN,
+        padding_top    = 0,
+        padding_bottom = Screen:scaleBySize(14),
+        background     = Blitbuffer.COLOR_WHITE,
+        VerticalGroup:new(vg),
+    }
+    return outer, outer:getSize().h
+end
+
 -- ── Big action button (full-width, bordered, large bold label) ───────────────
 -- Pour une action principale unique qui doit se démarquer de la liste de lignes,
 -- ex. "Reprendre la lecture".
@@ -616,6 +688,8 @@ end
 -- (Covers.get dans core/covers.lua le fait pour vous).
 
 P.GRID_COLS      = 3
+-- Rangées de la grille (réglage « grid_rows »), lu par Bibliothèque et Parcourir.
+P.GRID_ROWS      = 2
 -- Nombre minimum de rangées garanti par page de grille. Était auparavant forcé à 2 quel que soit
 -- le calcul de hauteur ci-dessous, à l'époque où la barre d'onglets (P.TAB_H) était assez petite
 -- pour que 2 rangées tiennent toujours avec de la marge. Maintenant que la barre d'onglets est bien
@@ -639,6 +713,37 @@ P.GRID_COVER_DISP_W  = math.floor(P.GRID_COVER_W * P.GRID_COVER_SCALE)
 P.GRID_COVER_DISP_H  = math.floor(P.GRID_COVER_DISP_W * 1.45)
 P.GRID_TITLE_H   = Screen:scaleBySize(40)             -- ~2 lines at small font
 P.GRID_CELL_H    = P.GRID_COVER_H + P.GRID_TITLE_H + P.GRID_CELL_PAD
+-- Ligne secondaire facultative sous le titre (item.subtitle, ex. nom de la source).
+P.GRID_SUB_H     = Screen:scaleBySize(18)
+
+-- Applique la taille de grille choisie dans les réglages (colonnes 2-4, rangées 1-4)
+-- et recalcule toutes les dimensions qui en dépendent. Appelé au chargement et à
+-- chaque changement de réglage.
+function P.applyGridSize()
+    local ok, S = pcall(require, "sefirah_settings")
+    local cols, rows = 3, 2
+    if ok and type(S) == "table" and S.get then
+        cols = tonumber(S:get("grid_cols")) or 3
+        rows = tonumber(S:get("grid_rows")) or 2
+    end
+    cols = math.max(2, math.min(4, math.floor(cols)))
+    rows = math.max(1, math.min(4, math.floor(rows)))
+    P.GRID_COLS         = cols
+    P.GRID_ROWS         = rows
+    P.GRID_COVER_W      = math.floor((P.W - (cols + 1) * P.GRID_CELL_PAD) / cols)
+    P.GRID_COVER_H      = math.floor(P.GRID_COVER_W * 1.45)
+    P.GRID_COVER_DISP_W = math.floor(P.GRID_COVER_W * P.GRID_COVER_SCALE)
+    P.GRID_COVER_DISP_H = math.floor(P.GRID_COVER_DISP_W * 1.45)
+    P.GRID_CELL_H       = P.GRID_COVER_H + P.GRID_TITLE_H + P.GRID_CELL_PAD
+end
+pcall(P.applyGridSize)
+
+-- Barre « ‹ Page N / M › » activée (réglage « page_indicator ») ?
+function P.pageIndicatorOn()
+    local ok, S = pcall(require, "sefirah_settings")
+    if ok and type(S) == "table" and S.get then return S:get("page_indicator") and true or false end
+    return true
+end
 
 -- item.cover_w/cover_h (optionnel) définissent la taille de la boîte d'espace réservé quand il n'y a
 -- pas encore de cover_bb — passez le même w/h que celui demandé à Covers.get pour qu'une
@@ -701,13 +806,27 @@ function P.makeCoverCell(item)
         alignment = "center",
     }
 
+    local sub_box
+    if item.subtitle and item.subtitle ~= "" then
+        sub_box = TextBoxWidget:new{
+            text      = item.subtitle,
+            face      = Font:getFace("cfont", 11),
+            fgcolor   = Blitbuffer.COLOR_GRAY,
+            width     = w,
+            height    = P.GRID_SUB_H,
+            alignment = "center",
+        }
+    else
+        sub_box = VerticalSpan:new{ width = 0 }
+    end
+
     local outer = FrameContainer:new{
         bordersize = 0,
         padding    = math.floor(P.GRID_CELL_PAD / 2),
         width      = w + P.GRID_CELL_PAD,
         height     = cell_h,
         background = Blitbuffer.COLOR_WHITE,
-        VerticalGroup:new{ align = "left", cover_slot, title_box },
+        VerticalGroup:new{ align = "left", cover_slot, title_box, sub_box },
     }
     return P.wrapTappable(outer, item.callback, item.hold_callback)
 end
@@ -738,6 +857,106 @@ function P.makeCoverGrid(items, height)
         table.insert(grid_rows, HorizontalGroup:new(row_cells))
     end
     return P.contentFrame(grid_rows, height)
+end
+
+-- ── Ligne de liste avec miniature de couverture (« mode liste ») ─────────────
+-- Une ligne = miniature à gauche, puis titre (gras si opts.bold), sous-titre et détail
+-- en une seule ligne chacun (tronqués avec « … » s'ils sont trop longs).
+P.LIST_COVER_ROW_H = Screen:scaleBySize(88)
+P.LIST_COVER_PAD   = Screen:scaleBySize(6)
+
+-- Taille (largeur, hauteur) de la miniature à demander à Covers.get pour ces lignes.
+function P.listCoverSize()
+    local h = P.LIST_COVER_ROW_H - P.HAIRLINE - 2 * P.LIST_COVER_PAD
+    return math.floor(h / 1.45), h
+end
+
+-- opts : { cover_bb (déjà à la taille P.listCoverSize), subtitle, detail, bold,
+--          callback, hold_callback }
+-- Hauteur totale de la ligne : exactement P.LIST_COVER_ROW_H (filet de séparation compris).
+function P.makeCoverListRow(title, opts)
+    opts = opts or {}
+    local cw, ch  = P.listCoverSize()
+    local inner_h = P.LIST_COVER_ROW_H - P.HAIRLINE
+
+    local thumb
+    if opts.cover_bb then
+        local ImageWidget = require("ui/widget/imagewidget")
+        thumb = ImageWidget:new{
+            image  = opts.cover_bb,
+            width  = opts.cover_bb:getWidth(),
+            height = opts.cover_bb:getHeight(),
+        }
+    else
+        -- Encadré vide : la ligne reste alignée tant que la couverture n'est pas arrivée.
+        thumb = FrameContainer:new{
+            bordersize = Screen:scaleBySize(1),
+            color      = Blitbuffer.COLOR_LIGHT_GRAY,
+            padding    = 0,
+            margin     = 0,
+            width      = cw,
+            height     = ch,
+            background = Blitbuffer.COLOR_WHITE,
+            VerticalSpan:new{ width = 0 },
+        }
+    end
+    local thumb_slot = CenterContainer:new{
+        dimen = Geom:new{ w = cw, h = inner_h },
+        thumb,
+    }
+
+    local text_w = math.max(Screen:scaleBySize(60), P.W - cw - 3 * P.MARGIN)
+    local group = {
+        align = "left",
+        TextWidget:new{
+            text      = title or "?",
+            face      = Font:getFace("cfont", 17),
+            bold      = opts.bold or false,
+            fgcolor   = Blitbuffer.COLOR_BLACK,
+            max_width = text_w,
+        },
+    }
+    local function add_line(text, size)
+        if text and text ~= "" then
+            table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(3) })
+            table.insert(group, TextWidget:new{
+                text      = tostring(text),
+                face      = Font:getFace("cfont", size),
+                fgcolor   = Blitbuffer.COLOR_GRAY,
+                max_width = text_w,
+            })
+        end
+    end
+    add_line(opts.subtitle, 14)
+    add_line(opts.detail, 13)
+    local text_block = VerticalGroup:new(group)
+    local text_pad   = math.max(0, math.floor((inner_h - text_block:getSize().h) / 2))
+    local text_frame = FrameContainer:new{
+        bordersize  = 0,
+        padding     = 0,
+        margin      = 0,
+        padding_top = text_pad,
+        width       = text_w,
+        background  = Blitbuffer.COLOR_WHITE,
+        text_block,
+    }
+
+    local frame = FrameContainer:new{
+        bordersize = 0,
+        padding    = 0,
+        margin     = 0,
+        width      = P.W,
+        height     = inner_h,
+        background = Blitbuffer.COLOR_WHITE,
+        HorizontalGroup:new{
+            HorizontalSpan:new{ width = P.MARGIN },
+            thumb_slot,
+            HorizontalSpan:new{ width = P.MARGIN },
+            text_frame,
+        },
+    }
+    local row = VerticalGroup:new{ align = "left", frame, P.hairline() }
+    return P.wrapTappable(row, opts.callback, opts.hold_callback)
 end
 
 -- ── Cases (tuiles) de texte ─────────────────────────────────────────────────
@@ -1775,7 +1994,7 @@ function P.makeNavBar(nav)
             UIManager:show(dlg)
         end
 
-        local page_str  = tostring(nav.page) .. " / " .. tostring(nav.max_pages)
+        local page_str  = T("Page ") .. tostring(nav.page) .. " / " .. tostring(nav.max_pages)
         local mid_lbl   = TextWidget:new{
             text    = nav.hide_page_label and "" or page_str,
             face    = lbl_face,
@@ -1801,20 +2020,40 @@ function P.makeNavBar(nav)
         -- des boutons ‹ / › pour les écrans qui n'ont pas de nombre de pages connu
         -- (notamment Parcourir). Cela évite d'avoir une navigation invisible.
         local nav_w   = Screen:scaleBySize(72)
-        local side_w  = math.max(0, math.floor((W - 2 * nav_w) / 2))
         local arr_face = Font:getFace("cfont", 30)
-        row = HorizontalGroup:new{
-            FrameContainer:new{
-                bordersize = 0, padding = 0, width = side_w, height = H,
-                background = Blitbuffer.COLOR_WHITE,
-            },
-            cell(nav_w, "‹", arr_face, nav.on_prev),
-            cell(nav_w, "›", arr_face, nav.on_next),
-            FrameContainer:new{
-                bordersize = 0, padding = 0, width = side_w, height = H,
-                background = Blitbuffer.COLOR_WHITE,
-            },
-        }
+        if nav.page and not nav.hide_page_label then
+            -- Total inconnu mais page courante connue (Parcourir) : « ‹  Page N  › ».
+            local mid_w = W - 2 * nav_w
+            local mid_lbl = TextWidget:new{
+                text    = T("Page ") .. tostring(nav.page),
+                face    = Font:getFace("cfont", 18),
+                bold    = true,
+                fgcolor = Blitbuffer.COLOR_GRAY,
+            }
+            row = HorizontalGroup:new{
+                cell(nav_w, "‹", arr_face, nav.on_prev),
+                FrameContainer:new{
+                    bordersize = 0, padding = 0, width = mid_w, height = H,
+                    background = Blitbuffer.COLOR_WHITE,
+                    CenterContainer:new{ dimen = Geom:new{ w = mid_w, h = H }, mid_lbl },
+                },
+                cell(nav_w, "›", arr_face, nav.on_next),
+            }
+        else
+            local side_w  = math.max(0, math.floor((W - 2 * nav_w) / 2))
+            row = HorizontalGroup:new{
+                FrameContainer:new{
+                    bordersize = 0, padding = 0, width = side_w, height = H,
+                    background = Blitbuffer.COLOR_WHITE,
+                },
+                cell(nav_w, "‹", arr_face, nav.on_prev),
+                cell(nav_w, "›", arr_face, nav.on_next),
+                FrameContainer:new{
+                    bordersize = 0, padding = 0, width = side_w, height = H,
+                    background = Blitbuffer.COLOR_WHITE,
+                },
+            }
+        end
     end
 
     return VerticalGroup:new{
@@ -1846,7 +2085,14 @@ local FullScreenPanel = InputContainer:extend{
 function FullScreenPanel:init()
     local W, H = P.W, P.H
     if Device:hasKeys() then
-        self.key_events = { Close = { { Device.input.group.Back } } }
+        local g = Device.input and Device.input.group or {}
+        self.key_events = {
+            Close       = { { Device.input.group.Back } },
+            -- Boutons physiques de tourne-page (Kobo Libra, Kindle Oasis/Voyage…) :
+            -- même idiome que Menu de KOReader ({ { group } }).
+            PageKeyNext = { { g.PgFwd  or { "RPgFwd",  "LPgFwd"  } } },
+            PageKeyPrev = { { g.PgBack or { "RPgBack", "LPgBack" } } },
+        }
     end
     self.covers_fullscreen = true
     self[1] = FrameContainer:new{
@@ -1866,6 +2112,11 @@ function FullScreenPanel:init()
 end
 
 function FullScreenPanel:onSwipe(_, ges)
+    -- Lecteur de roman : glisser le long d'un bord règle la luminosité (avant le geste « quitter »).
+    if self.brightness_swipe then
+        local ok_b, Brightness = pcall(require, "core.brightness")
+        if ok_b and Brightness.handleSwipe(ges) then return true end
+    end
     local direction = ges and ges.direction
 
     -- Sur certaines versions/configurations de KOReader, le champ direction
@@ -1907,6 +2158,23 @@ function FullScreenPanel:onSwipe(_, ges)
         nav.on_prev()
         return true
     end
+    return false
+end
+
+-- Boutons physiques : le lecteur de roman fournit `on_page_key` (défilement du texte
+-- puis chapitre suivant/précédent en bout de chapitre) ; les autres écrans réutilisent
+-- le descripteur `nav` déjà utilisé par le glissement gauche/droite.
+function FullScreenPanel:onPageKeyNext()
+    if self.on_page_key then return self.on_page_key(1) end
+    local nav = self.nav
+    if nav and nav.on_next then nav.on_next(); return true end
+    return false
+end
+
+function FullScreenPanel:onPageKeyPrev()
+    if self.on_page_key then return self.on_page_key(-1) end
+    local nav = self.nav
+    if nav and nav.on_prev then nav.on_prev(); return true end
     return false
 end
 

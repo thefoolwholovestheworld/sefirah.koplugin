@@ -274,9 +274,14 @@ local function build_list_rows(novels, header_rows, SefirahUI)
     local total           = #novel_rows
     local per_page_full   = math.max(1, math.floor((P.CONTENT_H     - fixed_h) / P.ROW_H))
     local use_nav         = math.ceil(total / per_page_full) > 1
-    -- Aucune barre de navigation numérique n'est plus affichée (la barre d'onglets la remplace), donc
-    -- il n'y a pas de ligne supplémentaire à réserver — toujours utiliser la page entière.
     local per_page        = per_page_full
+    -- Indicateur « Page N / M » : réserve la hauteur de la barre de navigation.
+    local show_bar        = use_nav and P.pageIndicatorOn()
+    if show_bar then
+        per_page = math.max(1, math.floor((P.CONTENT_H_NAV - fixed_h) / P.ROW_H))
+        use_nav  = math.ceil(total / per_page) > 1
+        show_bar = use_nav
+    end
     local max_pages = math.max(1, math.ceil(total / per_page))
     if _page > max_pages then _page = max_pages end
 
@@ -291,10 +296,17 @@ local function build_list_rows(novels, header_rows, SefirahUI)
     for _, r in ipairs(page_novel_rows) do table.insert(all_rows, r) end
 
     local nav = use_nav and {
-        page      = _page,
-        max_pages = max_pages,
-        on_prev   = _page > 1 and function() _page = _page - 1; rebuild() end or nil,
-        on_next   = _page < max_pages and function() _page = _page + 1; rebuild() end or nil,
+        page        = _page,
+        max_pages   = max_pages,
+        show_visual = show_bar or nil,
+        on_prev     = _page > 1 and function() _page = _page - 1; rebuild() end or nil,
+        on_next     = _page < max_pages and function() _page = _page + 1; rebuild() end or nil,
+        on_first    = _page > 1 and function() _page = 1; rebuild() end or nil,
+        on_last     = _page < max_pages and function() _page = max_pages; rebuild() end or nil,
+        on_jump     = function(n)
+            n = math.max(1, math.min(max_pages, math.floor(tonumber(n) or 1)))
+            _page = n; rebuild()
+        end,
     } or nil
 
     return all_rows, nav
@@ -309,7 +321,7 @@ end
 -- (P.TAB_H) n'est jamais rognée pour leur faire de la place. Si l'espace vient à
 -- manquer, on réduit — en tout dernier recours seulement — l'affichage de toutes
 -- les couvertures de la page à 90 % pour que les 2 rangées tiennent quand même.
-local LIBRARY_GRID_ROWS = 2
+local function grid_rows() return P.GRID_ROWS or 2 end
 
 local function build_grid_rows(novels, header_rows, SefirahUI)
     free_covers()
@@ -327,9 +339,15 @@ local function build_grid_rows(novels, header_rows, SefirahUI)
     local fixed_h = 0
     for _, r in ipairs(header_rows) do fixed_h = fixed_h + r:getSize().h end
 
+    local LIBRARY_GRID_ROWS = grid_rows()
+    local per_page  = P.GRID_COLS * LIBRARY_GRID_ROWS
+    local use_nav   = #novels > per_page
+    local show_bar  = use_nav and P.pageIndicatorOn()
+
     -- Espace dispo pour la grille, sans jamais toucher à P.CONTENT_H (donc jamais
-    -- à P.TAB_H / la barre Bibliothèque / Parcourir / Sources en bas).
-    local content_h = P.CONTENT_H - fixed_h
+    -- à P.TAB_H / la barre Bibliothèque / Parcourir / Sources en bas). Avec la barre
+    -- « Page N / M » visible, on réserve sa hauteur.
+    local content_h = (show_bar and P.CONTENT_H_NAV or P.CONTENT_H) - fixed_h
 
     local function cell_and_need(cover_h)
         local cell_h = cover_h + P.GRID_TITLE_H + P.GRID_CELL_PAD
@@ -352,8 +370,6 @@ local function build_grid_rows(novels, header_rows, SefirahUI)
     end
 
     local total     = #novels
-    local per_page  = P.GRID_COLS * LIBRARY_GRID_ROWS
-    local use_nav   = total > per_page
     local max_pages = math.max(1, math.ceil(total / per_page))
     if _page > max_pages then _page = max_pages end
 
@@ -428,14 +444,121 @@ local function build_grid_rows(novels, header_rows, SefirahUI)
     end
 
     local nav = use_nav and {
-        page      = _page,
-        max_pages = max_pages,
-        on_prev   = _page > 1 and function() _page = _page - 1; rebuild() end or nil,
-        on_next   = _page < max_pages and function() _page = _page + 1; rebuild() end or nil,
+        page        = _page,
+        max_pages   = max_pages,
+        show_visual = show_bar or nil,
+        on_prev     = _page > 1 and function() _page = _page - 1; rebuild() end or nil,
+        on_next     = _page < max_pages and function() _page = _page + 1; rebuild() end or nil,
+        on_first    = _page > 1 and function() _page = 1; rebuild() end or nil,
+        on_last     = _page < max_pages and function() _page = max_pages; rebuild() end or nil,
+        on_jump     = function(n)
+            n = math.max(1, math.min(max_pages, math.floor(tonumber(n) or 1)))
+            _page = n; rebuild()
+        end,
     } or nil
 
     -- Lance une récupération en arrière-plan pour tout ce qui manque sur cette page ;
     -- rebuild() sera appelé une fois terminé pour remplir les espaces réservés.
+    prefetch_missing_covers(page_novels)
+
+    return all_rows, nav
+end
+
+-- ── Rendu en liste avec miniatures (mode liste, couvertures activées) ─────────
+
+local function build_cover_list_rows(novels, header_rows, SefirahUI)
+    free_covers()
+
+    if #novels == 0 then
+        local rows = {}
+        for _, r in ipairs(header_rows) do table.insert(rows, r) end
+        table.insert(rows, P.makeRow(T("Aucun roman suivi pour l'instant — allez dans Parcourir"), {
+            dim = true,
+            callback = function() SefirahUI.show("browse") end,
+        }))
+        return rows, nil
+    end
+
+    local fixed_h = 0
+    for _, r in ipairs(header_rows) do fixed_h = fixed_h + r:getSize().h end
+
+    local row_h    = P.LIST_COVER_ROW_H
+    local total    = #novels
+    local per_page = math.max(1, math.floor((P.CONTENT_H - fixed_h) / row_h))
+    local use_nav  = total > per_page
+    local show_bar = use_nav and P.pageIndicatorOn()
+    if show_bar then
+        -- Indicateur « Page N / M » : réserve la hauteur de la barre de navigation.
+        per_page = math.max(1, math.floor((P.CONTENT_H_NAV - fixed_h) / row_h))
+        use_nav  = total > per_page
+        show_bar = use_nav
+    end
+    local max_pages = math.max(1, math.ceil(total / per_page))
+    if _page > max_pages then _page = max_pages end
+
+    local start = (_page - 1) * per_page + 1
+    local page_novels = {}
+    for i = start, math.min(start + per_page - 1, total) do
+        table.insert(page_novels, novels[i])
+    end
+
+    local cw, ch = P.listCoverSize()
+    local all_rows = {}
+    for _, r in ipairs(header_rows) do table.insert(all_rows, r) end
+
+    for _, novel in ipairs(page_novels) do
+        local new      = novel.new_chapters or 0
+        local total_ch = novel.total_chapters or 0
+        local cover_bb = Covers.get(novel.source_id, novel.path or "", nil, nil, cw, ch)
+        if cover_bb then table.insert(_cover_bbs, cover_bb) end
+
+        local meta     = ExtMgr.getMeta(novel.source_id) or {}
+        local src_name = meta.name or novel.source_id or "?"
+
+        local detail
+        local dl_count = Cache.getDownloadedCount(novel.source_id, novel.path or "")
+        if dl_count > 0 then
+            local prog = Cache.getProgress(novel.source_id, novel.path or "")
+            local pct  = prog and math.floor((prog.percent or 0) * 100) or 0
+            detail = string.format("⭳ %d/%d · %d%%", dl_count, total_ch, pct)
+        end
+
+        table.insert(all_rows, P.makeCoverListRow(novel.title or T("Inconnu"), {
+            cover_bb = cover_bb,
+            subtitle = src_name .. "  ·  " .. total_ch .. " ch",
+            detail   = detail,
+            bold     = new > 0,
+            callback = function()
+                if Library.on_novel_tap then Library.on_novel_tap(novel) end
+            end,
+            hold_callback = function()
+                UIManager:show(ConfirmBox:new{
+                    text = T('Ne plus suivre « ') .. (novel.title or "?") .. T(' » ?'),
+                    ok_callback = function()
+                        DB.untrack(novel.source_id, novel.path)
+                        _page = 1
+                        rebuild()
+                    end,
+                })
+            end,
+        }))
+    end
+
+    local nav = use_nav and {
+        page        = _page,
+        max_pages   = max_pages,
+        show_visual = show_bar or nil,
+        on_prev     = _page > 1 and function() _page = _page - 1; rebuild() end or nil,
+        on_next     = _page < max_pages and function() _page = _page + 1; rebuild() end or nil,
+        on_first    = _page > 1 and function() _page = 1; rebuild() end or nil,
+        on_last     = _page < max_pages and function() _page = max_pages; rebuild() end or nil,
+        on_jump     = function(n)
+            n = math.max(1, math.min(max_pages, math.floor(tonumber(n) or 1)))
+            _page = n; rebuild()
+        end,
+    } or nil
+
+    -- Couvertures manquantes : récupérées en arrière-plan, puis rebuild().
     prefetch_missing_covers(page_novels)
 
     return all_rows, nav
@@ -524,15 +647,26 @@ local function recover_started_manga()
     Settings:set("manga_library_recovered", true)
 end
 
+-- Type (roman / manga) d'une entrée de la Bibliothèque. La source répond quand on la connaît
+-- (fichier posé ou catalogue en cache) ; sinon on reprend le type mémorisé (n.kind), pour ne pas
+-- tout mélanger dans une seule page quand une source a disparu après une mise à jour du plugin.
+local function entry_kind(n)
+    if ExtMgr.getMeta(n.source_id) then return ExtMgr.kindOf(n.source_id) end
+    return n.kind == "manga" and "manga" or "novels"
+end
+
 function Library.build_rows()
     local SefirahUI = require("ui.main_widget")
     -- Dans la Bibliothèque uniquement, les libellés reflètent les contenus suivis.
     -- Un type vide reste visible mais désactivé si l'autre type contient des éléments.
     recover_started_manga()
     local all_tracked = DB.getByFilter("all")
+    pcall(DB.fillKinds, function(n)
+        if ExtMgr.getMeta(n.source_id) then return ExtMgr.kindOf(n.source_id) end
+    end)
     local kind_counts = { novels = 0, manga = 0 }
     for _, n in ipairs(all_tracked) do
-        local tracked_kind = ExtMgr.kindOf(n.source_id)
+        local tracked_kind = entry_kind(n)
         kind_counts[tracked_kind] = (kind_counts[tracked_kind] or 0) + 1
     end
 
@@ -550,7 +684,7 @@ function Library.build_rows()
 
     local kind_novels = {}
     for _, n in ipairs(all_tracked) do
-        if ExtMgr.kindOf(n.source_id) == kind then kind_novels[#kind_novels + 1] = n end
+        if entry_kind(n) == kind then kind_novels[#kind_novels + 1] = n end
     end
     local novels   = apply_search_and_sort(kind_novels)
 
@@ -566,7 +700,11 @@ function Library.build_rows()
 
     local all_rows, nav
     if Settings:get("covers_library") then
-        all_rows, nav = build_grid_rows(novels, header_rows, SefirahUI)
+        if Settings:get("library_list_mode") then
+            all_rows, nav = build_cover_list_rows(novels, header_rows, SefirahUI)
+        else
+            all_rows, nav = build_grid_rows(novels, header_rows, SefirahUI)
+        end
     else
         free_covers()
         all_rows, nav = build_list_rows(novels, header_rows, SefirahUI)

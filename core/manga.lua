@@ -159,6 +159,46 @@ function Manga.cleanTemp(days)
     end
 end
 
+-- ── Intégrité des images ─────────────────────────────────────────────────────
+-- Une image coupée en route (réponse tronquée, connexion qui lâche) s'affiche à moitié,
+-- avec des zones grises : on le détecte à la fin du fichier.
+local function bytes_complete(head, tail, size)
+    if #head < 12 then return false end
+    if head:sub(1, 3) == "\255\216\255" then                       -- JPEG : marqueur de fin FFD9
+        return tail:find("\255\217", 1, true) ~= nil
+    elseif head:sub(1, 4) == "\137PNG" then                         -- PNG : bloc IEND
+        return tail:sub(-16):find("IEND", 1, true) ~= nil
+    elseif head:sub(1, 4) == "RIFF" and head:sub(9, 12) == "WEBP" then
+        local b1, b2, b3, b4 = head:byte(5, 8)                      -- WebP : taille déclarée
+        local declared = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216 + 8
+        return size >= declared
+    elseif head:sub(1, 3) == "GIF" then                             -- GIF : octet de fin ';'
+        return tail:gsub("%z+$", ""):sub(-1) == ";"
+    end
+    return true                                                     -- format inconnu : on ne juge pas
+end
+
+local function file_complete(path)
+    local f = io.open(path, "rb")
+    if not f then return false end
+    local size = f:seek("end") or 0
+    f:seek("set", 0)
+    local head = f:read(12) or ""
+    f:seek("set", math.max(0, size - 512))
+    local tail = f:read(512) or ""
+    f:close()
+    return bytes_complete(head, tail, size)
+end
+
+local function data_complete(data)
+    return type(data) == "string" and bytes_complete(data:sub(1, 12), data:sub(-512), #data)
+end
+
+-- Page utilisable pour la reprise d'un téléchargement : assez grosse ET complète.
+local function page_ok(path)
+    return file_size(path) >= MIN_BYTES and file_complete(path)
+end
+
 -- ── Téléchargement par vagues ────────────────────────────────────────────────
 -- Écrit dans « .part » puis renomme : un sous-processus tué au timeout ne laisse
 -- jamais une image tronquée qui passerait pour une page complète à la reprise.
@@ -169,7 +209,9 @@ local function download_one(url, dest, headers, try_timeout, pace)
     local attempts = pace and 3 or 2
     for n = 1, attempts do
         local ok, code = Http.download(url, part, try_timeout or TRY_TIMEOUT, headers)
-        if ok and file_size(part) >= MIN_BYTES then
+        -- Image tronquée : on réessaie. Au dernier essai on l'accepte quand même (comportement d'avant),
+        -- pour ne jamais bloquer un chapitre à cause d'un format inhabituel.
+        if ok and file_size(part) >= MIN_BYTES and (file_complete(part) or n == attempts) then
             os.remove(dest)
             if os.rename(part, dest) then
                 if pace then pcall(function() require("socket").sleep(pace) end) end
@@ -424,6 +466,15 @@ end
 -- opts.on_tail : appelé UNE fois quand la dernière image du chapitre vient d'être
 -- lancée (il ne reste que la « queue » en cours) : l'appelant peut démarrer le
 -- chapitre suivant tout de suite au lieu d'attendre la fin de la plus lente image.
+-- Stockage presque plein ? (marge de `min` octets ; true seulement si la mesure a réussi)
+local function low_space(path, min)
+    local ok, du = pcall(function() return require("util").diskUsage(path) end)
+    local avail = ok and type(du) == "table" and tonumber(du.available) or nil
+    return avail ~= nil and avail < min
+end
+local LOW_SPACE_START = 20 * 1024 * 1024   -- sous 20 Mo libres, on ne démarre pas un chapitre
+local LOW_SPACE_FAIL  = 10 * 1024 * 1024   -- un échec avec < 10 Mo libres vient du stockage plein
+
 function Manga.download(opts)
     local tail_fired = false
     local function fire_tail()
@@ -452,7 +503,10 @@ function Manga.download(opts)
     end
 
     local dir = cbz:match("^(.*)/[^/]+$")
-    if not mkdirs(dir) then return on_done(false, "mkdir_failed") end
+    if not mkdirs(dir) then
+        return on_done(false, low_space(dir:match("^(.*)/[^/]+$") or dir, LOW_SPACE_FAIL) and "no_space" or "mkdir_failed")
+    end
+    if low_space(dir, LOW_SPACE_START) then return on_done(false, "no_space") end
     -- Dossier temporaire STABLE (pas vidé au départ) : reprise d'un téléchargement
     -- interrompu. Les pages sont reconnues par leur numéro, pas par leur URL
     -- (le serveur d'images MangaDex change d'un essai à l'autre).
@@ -471,7 +525,7 @@ function Manga.download(opts)
     for i, url in ipairs(res.images) do
         local name = string.format("%04d.%s", i, image_ext(url))
         items[i] = { url = url, name = name, path = tmp .. "/" .. name, headers = res.headers }
-        if file_size(items[i].path) >= MIN_BYTES then
+        if page_ok(items[i].path) then
             have = have + 1
         else
             todo[#todo + 1] = i
@@ -486,6 +540,8 @@ function Manga.download(opts)
     -- Succès : on supprime le dossier temporaire. Échec/annulation : on le GARDE.
     local function finish(ok, value)
         if ok then rm_tree(tmp) else os.remove(cbz) end
+        -- Échec alors que le stockage est quasi plein : c'est la vraie cause.
+        if not ok and value ~= "cancelled" and low_space(dir, LOW_SPACE_FAIL) then value = "no_space" end
         on_done(ok, value)
     end
 
@@ -546,6 +602,40 @@ function Manga.download(opts)
 
     if #todo == 0 then return assemble() end
     run_waves(items, todo, opts.on_progress, have, total, on_first_pass, cancelled, wave, fire_tail, res.batch, try_timeout, pace)
+end
+
+-- ── Vérification d'un chapitre déjà téléchargé ───────────────────────────────
+-- Renvoie "ok" | "corrupt" | "none" (pas de CBZ) | "unknown" (pas d'archiveur), puis (pages abîmées, total).
+function Manga.verifyChapter(novel_title, chapter, index)
+    local cbz = Manga.cbzPath(novel_title, chapter, index)
+    local a = lfs.attributes(cbz)
+    if not (a and a.mode == "file") then return "none", 0, 0 end
+    local ok_a, Archiver = pcall(require, "ffi/archiver")
+    if not (ok_a and Archiver and Archiver.Reader) then return "unknown", 0, 0 end
+    local bad, total = 0, 0
+    local ok = pcall(function()
+        local r = Archiver.Reader:new()
+        if not r:open(cbz) then error("open_failed") end
+        for entry in r:iterate() do
+            if entry.mode == "file" then
+                local name = entry.path:match("([^/\\]+)$") or ""
+                local ext = name:lower():match("%.(%w+)$")
+                if ext and (ext == "jpg" or ext == "jpeg" or ext == "png" or ext == "webp" or ext == "gif")
+                   and not name:find("^0000_cover") then
+                    total = total + 1
+                    local data = r:extractToMemory(entry.path)
+                    if not data_complete(data) then bad = bad + 1 end
+                end
+            end
+        end
+        r:close()
+    end)
+    if not ok or total == 0 then return "corrupt", math.max(bad, 1), total end
+    return bad > 0 and "corrupt" or "ok", bad, total
+end
+
+function Manga.removeChapterFile(novel_title, chapter, index)
+    os.remove(Manga.cbzPath(novel_title, chapter, index))
 end
 
 -- ── Espace disque (étape 11) ─────────────────────────────────────────────────

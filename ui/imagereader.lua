@@ -481,8 +481,10 @@ function Reader:init()
         local g = Device.input and Device.input.group or {}
         self.key_events = {
             Close    = { { "Back" } },
-            PageNext = { g.PgFwd or { "RPgFwd", "LPgFwd" } },
-            PagePrev = { g.PgBack or { "RPgBack", "LPgBack" } },
+            -- Idiome KOReader { { groupe } } (comme Menu) : sans la 2e paire d'accolades,
+            -- le groupe est lu comme une combinaison de touches simultanées.
+            PageNext = { { g.PgFwd or { "RPgFwd", "LPgFwd" } } },
+            PagePrev = { { g.PgBack or { "RPgBack", "LPgBack" } } },
         }
     end
     if Device:isTouchDevice() then
@@ -1138,6 +1140,10 @@ end
 
 function Reader:onSwipePage(_, ges)
     if self._busy then return true end
+    if self.zoom <= 1.001 then
+        local ok_b, Brightness = pcall(require, "core.brightness")
+        if ok_b and Brightness.handleSwipe(ges) then return true end
+    end
     local d = ges.direction or ""
     local west, east = d:find("west") ~= nil, d:find("east") ~= nil
     local north, south = d:find("north") ~= nil, d:find("south") ~= nil
