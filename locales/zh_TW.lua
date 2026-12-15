@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "已損壞的章節：%d 個（已檢查：%d 個）。要重新下載嗎？",
     ["Retélécharger"] = "重新下載",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "有 %d 個章節無法重新下載。",
+    ["Barre d'en-tête : "] = "頂部列：",
+    ["AFFICHÉE"] = "顯示",
+    ["MASQUÉE"] = "隱藏",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "頂部列已隱藏。\n\n左上角：返回\n右上角：設定",
 }

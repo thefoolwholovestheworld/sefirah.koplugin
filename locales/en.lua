@@ -1327,4 +1327,8 @@ return {
     ["Séries TV"] = "TV Shows",
     ["Théâtre"] = "Theater",
     ["Divers"] = "Misc",
+    ["Barre d'en-tête : "] = "Header bar: ",
+    ["AFFICHÉE"] = "SHOWN",
+    ["MASQUÉE"] = "HIDDEN",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Header bar hidden.\n\nTop-left: go back\nTop-right: settings",
 }

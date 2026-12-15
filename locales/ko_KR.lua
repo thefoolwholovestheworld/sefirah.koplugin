@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "손상된 챕터: %d개 (확인한 챕터: %d개). 다시 다운로드할까요?",
     ["Retélécharger"] = "다시 다운로드",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d개 챕터를 다시 다운로드하지 못했습니다.",
+    ["Barre d'en-tête : "] = "상단 바: ",
+    ["AFFICHÉE"] = "표시",
+    ["MASQUÉE"] = "숨김",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "상단 바가 숨겨졌습니다.\n\n왼쪽 상단: 뒤로\n오른쪽 상단: 설정",
 }

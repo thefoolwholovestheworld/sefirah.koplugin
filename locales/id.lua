@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d bab rusak dari %d yang diperiksa. Unduh ulang?",
     ["Retélécharger"] = "Unduh ulang",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d bab tidak dapat diunduh ulang.",
+    ["Barre d'en-tête : "] = "Bilah atas: ",
+    ["AFFICHÉE"] = "TAMPIL",
+    ["MASQUÉE"] = "TERSEMBUNYI",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Bilah atas disembunyikan.\n\nKiri atas: kembali\nKanan atas: pengaturan",
 }

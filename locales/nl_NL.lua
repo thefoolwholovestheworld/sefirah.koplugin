@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d beschadigd(e) hoofdstuk(ken) van %d gecontroleerd. Opnieuw downloaden?",
     ["Retélécharger"] = "Opnieuw downloaden",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d hoofdstuk(ken) konden niet opnieuw worden gedownload.",
+    ["Barre d'en-tête : "] = "Kopbalk: ",
+    ["AFFICHÉE"] = "ZICHTBAAR",
+    ["MASQUÉE"] = "VERBORGEN",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Kopbalk verborgen.\n\nLinksboven: terug\nRechtsboven: instellingen",
 }

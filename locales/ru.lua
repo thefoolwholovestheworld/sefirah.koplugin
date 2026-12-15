@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "Повреждённых глав: %d из %d проверенных. Скачать заново?",
     ["Retélécharger"] = "Скачать заново",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "Не удалось скачать заново глав: %d.",
+    ["Barre d'en-tête : "] = "Верхняя панель: ",
+    ["AFFICHÉE"] = "ПОКАЗАНА",
+    ["MASQUÉE"] = "СКРЫТА",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Верхняя панель скрыта.\n\nВверху слева: назад\nВверху справа: настройки",
 }

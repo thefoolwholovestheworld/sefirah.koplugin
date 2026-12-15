@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d capítulo(s) danificado(s) de %d verificados. Baixar novamente?",
     ["Retélécharger"] = "Baixar novamente",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "Não foi possível baixar novamente %d capítulo(s).",
+    ["Barre d'en-tête : "] = "Barra superior: ",
+    ["AFFICHÉE"] = "VISÍVEL",
+    ["MASQUÉE"] = "OCULTA",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Barra superior oculta.\n\nSuperior esquerdo: voltar\nSuperior direito: configurações",
 }
