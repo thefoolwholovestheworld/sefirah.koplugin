@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d capitolo/i danneggiato/i su %d verificati. Scaricarli di nuovo?",
     ["Retélécharger"] = "Scarica di nuovo",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "Impossibile scaricare di nuovo %d capitolo/i.",
+    ["Barre d'en-tête : "] = "Barra superiore: ",
+    ["AFFICHÉE"] = "VISIBILE",
+    ["MASQUÉE"] = "NASCOSTA",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Barra superiore nascosta.\n\nIn alto a sinistra: indietro\nIn alto a destra: impostazioni",
 }

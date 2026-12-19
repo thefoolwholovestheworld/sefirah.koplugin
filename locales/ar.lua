@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d فصل تالف من أصل %d تم فحصها. هل تريد إعادة التحميل؟",
     ["Retélécharger"] = "إعادة التحميل",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "تعذّرت إعادة تحميل %d فصل.",
+    ["Barre d'en-tête : "] = "الشريط العلوي: ",
+    ["AFFICHÉE"] = "ظاهر",
+    ["MASQUÉE"] = "مخفي",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "تم إخفاء الشريط العلوي.\n\nأعلى اليسار: رجوع\nأعلى اليمين: الإعدادات",
 }

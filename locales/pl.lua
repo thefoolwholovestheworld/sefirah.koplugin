@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "Uszkodzone rozdziały: %d z %d sprawdzonych. Pobrać ponownie?",
     ["Retélécharger"] = "Pobierz ponownie",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "Nie udało się ponownie pobrać rozdziałów: %d.",
+    ["Barre d'en-tête : "] = "Pasek nagłówka: ",
+    ["AFFICHÉE"] = "WIDOCZNY",
+    ["MASQUÉE"] = "UKRYTY",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Pasek nagłówka ukryty.\n\nLewy górny róg: wstecz\nPrawy górny róg: ustawienia",
 }

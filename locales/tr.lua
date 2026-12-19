@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "Kontrol edilen %d bölümün %d tanesi hasarlı. Yeniden indirilsin mi?",
     ["Retélécharger"] = "Yeniden indir",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d bölüm yeniden indirilemedi.",
+    ["Barre d'en-tête : "] = "Üst çubuk: ",
+    ["AFFICHÉE"] = "GÖRÜNÜR",
+    ["MASQUÉE"] = "GİZLİ",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Üst çubuk gizlendi.\n\nSol üst: geri\nSağ üst: ayarlar",
 }

@@ -185,9 +185,17 @@ local HIDDEN_BAR_H = Screen:scaleBySize(36)
 local function title_hidden()
     return Settings:get("reader_hide_title") == true
 end
--- Hauteur de la zone de texte : sans les gros boutons du bas, le texte récupère leur place.
+-- Barre d'en-tête complètement masquée (flèche retour, titre, engrenage) :
+-- le texte récupère toute la hauteur de la barre et de son séparateur ;
+-- un tap en haut-gauche revient en arrière, un tap en haut-droite ouvre les réglages.
+local function header_hidden()
+    return Settings:get("reader_hide_header") == true
+end
+-- Hauteur de la zone de texte : sans la barre d'en-tête et/ou les gros boutons du bas,
+-- le texte récupère leur place.
 local function base_text_area_h()
-    return P.SUB_H - (nav_buttons_on() and NAV_BTN_H or 0) - PAGE_IND_H
+    local top_h = header_hidden() and 0 or (P.TITLE_H + P.HAIRLINE)
+    return P.H - top_h - (nav_buttons_on() and NAV_BTN_H or 0) - PAGE_IND_H
 end
 local _title_extra_h = 0
 
@@ -581,11 +589,23 @@ local function text_vmargin()
     return MARGIN_PRESETS[margins_idx()].value
 end
 
+-- Marge supérieure du bloc de texte. Quand la barre d'en-tête est masquée,
+-- il n'y a plus de bandeau au-dessus du texte : on garde une marge haute de
+-- base (P.MARGIN, comme les bords gauche/droite) + le réglage « Marges »
+-- (Petites / Moyennes / Grandes) pour ne jamais coller la 1re ligne au bord.
+local function top_vmargin()
+    local vm = text_vmargin()
+    if header_hidden() then
+        return P.MARGIN + vm
+    end
+    return vm
+end
+
 -- Pousse le bloc de texte vers le bas de la marge du haut. Les icônes de
 -- commentaires sont positionnées par rapport au bloc (OverlapGroup), pas à
 -- l'écran : elles suivent donc le décalage sans rien recalculer.
 local function with_vmargin(widget)
-    local vm = text_vmargin()
+    local vm = top_vmargin()
     if vm <= 0 then return widget end
     return VerticalGroup:new{ align = "left", P.spacer(vm), widget }
 end
@@ -1013,6 +1033,23 @@ local function make_title_row(title)
     }
 end
 
+-- Construit le corps complet de la vue de lecture. Quand la barre d'en-tête
+-- est masquée (reader_hide_header), on omet la barre de titre ET son séparateur
+-- afin que la zone de texte occupe tout le haut de l'écran.
+local function build_reader_body(title, content_widget, cur_page, total_pages, chapter_marks, on_tap_comments, chapter_idx, total_chapters)
+    local children = { align = "left" }
+    if header_hidden() then
+        _title_extra_h = 0
+    else
+        table.insert(children, make_title_row(title))
+        table.insert(children, P.hairline())
+    end
+    table.insert(children, P.contentFrame({ with_vmargin(content_widget) }, reader_text_area_h()))
+    table.insert(children, make_page_indicator(cur_page, total_pages, chapter_marks, on_tap_comments))
+    table.insert(children, make_nav_row(chapter_idx, total_chapters))
+    return VerticalGroup:new(children)
+end
+
 -- ── Écran « Paramètres » du lecteur : en-tête, lignes à icône, interrupteur ──
 local _RS_ROOT = (debug.getinfo(1, "S").source:match("^@(.*)/ui/[^/]*$")) or "."
 
@@ -1095,9 +1132,9 @@ end
 -- Ligne : icône · libellé (aligné à gauche) · élément de droite.
 -- opts.right : "chevron" (défaut), "stepper" (− / +) ou "switch".
 -- Hauteur identique partout, séparateur gris fin ajouté par l'appelant.
--- Les 8 lignes se partagent toute la hauteur sous l'en-tête (7 séparateurs entre elles),
+-- Les 9 lignes se partagent toute la hauteur sous l'en-tête (8 séparateurs entre elles),
 -- pour que l'écran soit rempli jusqu'en bas ; jamais sous 48 px.
-local SETTINGS_ROWS = 8
+local SETTINGS_ROWS = 9
 local SETTINGS_ROW_H = math.max(48, math.floor((P.SUB_H - (SETTINGS_ROWS - 1) * P.HAIRLINE) / SETTINGS_ROWS))
 
 local function make_settings_row(opts)
@@ -1175,16 +1212,63 @@ end
 -- Le geste vertical global de sortie est maintenant géré par ui/panel.lua
 -- pour TOUS les écrans Sefirah, pas seulement le lecteur de chapitre.
 
--- ── Zones tactiles : moitié droite = page suivante, moitié gauche = précédente ─
+-- ── Zones tactiles : coins hauts (si en-tête masqué), sinon gauche/droite ────
+local function extract_ges(...)
+    for i = 1, select("#", ...) do
+        local a = select(i, ...)
+        if type(a) == "table" and a.pos and a.pos.x then
+            return a
+        end
+    end
+    return nil
+end
+
+local function handle_reader_tap(ges)
+    if not _panel or not _panel.reading then return false end
+    if not ges or not ges.pos or not ges.pos.x then return true end
+    local x = ges.pos.x
+    local y = ges.pos.y
+    local screen_w = Screen:getWidth()
+    local screen_h = Screen:getHeight()
+    if header_hidden() and y then
+        local corner_w = math.max(Screen:scaleBySize(96), math.floor(screen_w * 0.18))
+        local corner_h = math.max(Screen:scaleBySize(84), math.floor(screen_h * 0.10))
+        if y <= corner_h then
+            if x <= corner_w then
+                ReaderView.close()
+                return true
+            elseif x >= screen_w - corner_w then
+                ReaderView.openSettings()
+                return true
+            end
+        end
+    end
+    if x < screen_w / 2 then
+        ReaderView.prevPage()
+    else
+        ReaderView.nextPage()
+    end
+    return true
+end
+
 local function wire_gestures(panel)
     panel.ges_events = panel.ges_events or {}
-    panel.ges_events.Tap = {
+    -- IMPORTANT : ne PAS nommer cet événement "Tap" !
+    -- Dans KOReader, InputContainer:onGesture() envoie Event:new(eventname, ...)
+    -- qui est propagé à TOUS les enfants AVANT d'appeler le handler du panneau.
+    -- Tous les boutons créés par P.wrapTappable (dont « et » en pied de page)
+    -- écoutent `onTap` sans revérifier les coordonnées : un événement "Tap" sur
+    -- le panneau déclenchait donc firstPage()/lastPage() au lieu du panneau
+    -- dès qu'un tap tombait hors du ScrollTextWidget (marges, coins hauts…).
+    panel.ges_events.Tap = nil
+    panel.ges_events.ReaderPanelTap = {
         GestureRange:new{ ges = "tap", range = Geom:new{ x = 0, y = 0, w = P.W, h = P.H } }
     }
-    panel.onTap = function(_, ges)
-        local x = (ges and ges.pos and ges.pos.x) or (P.W / 2)
-        if x < P.W / 2 then ReaderView.prevPage() else ReaderView.nextPage() end
-        return true
+    panel.onReaderPanelTap = function(self, ...)
+        if not _panel or not _panel.reading then return false end
+        local ges = extract_ges(...)
+        if not ges then return true end
+        return handle_reader_tap(ges)
     end
     _gestures_wired = true
 end
@@ -1851,7 +1935,7 @@ local function open_index(index, resume, force_flash)
         -- on utilise la même hauteur réduite (reader_text_area_h) partout.
         do
             local layout_title = chapter.name or chapter.title or (T("Chapitre ") .. index)
-            _title_extra_h = title_row_metrics(layout_title) - P.TITLE_H
+            _title_extra_h = header_hidden() and 0 or (title_row_metrics(layout_title) - P.TITLE_H)
         end
 
         local ScrollTextWidget = require("ui/widget/scrolltextwidget")
@@ -1859,7 +1943,7 @@ local function open_index(index, resume, force_flash)
             text   = text,
             face   = Font:getFace(FONT_FACES[_font_face_idx].id, _font_size),
             width  = P.W - 2 * text_margin(),
-            height = reader_text_area_h() - NOVEL_TITLE_ROW_H - 2 * text_vmargin(), -- réserve pour la bande "titre du roman" (make_novel_title_row) ET le surplus de titre multi-lignes
+            height = reader_text_area_h() - NOVEL_TITLE_ROW_H - top_vmargin() - text_vmargin(), -- réserve pour la marge haute/basse ET le surplus de titre multi-lignes
             fgcolor = fg_color(),
             -- Reprise : si une page a été enregistrée, on repart volontairement
             -- de la page 1 puis on rejoue les tours de page AVANT que KOReader
@@ -1957,8 +2041,7 @@ local function open_index(index, resume, force_flash)
         local text_overlay = OverlapGroup:new(text_overlay_children)
 
         local title = chapter.name or chapter.title or (T("Chapitre ") .. index)
-        local row_h = title_row_metrics(title)
-        _title_extra_h = row_h - P.TITLE_H
+        _title_extra_h = header_hidden() and 0 or (title_row_metrics(title) - P.TITLE_H)
         local cur_page, total_pages = compute_page_progress()
         -- Démarre le décompte dès l'affichage du chapitre : sans cela, le
         -- temps passé sur la première page de chaque chapitre serait perdu
@@ -1969,14 +2052,10 @@ local function open_index(index, resume, force_flash)
         local on_tap_comments = (not comments_hidden())
             and (ext and ext.chapterCommentsPanel and ext.parseChapterComments and chapter.path)
             and function() ReaderView.openChapterComments(chapter) end or nil
-        local body = VerticalGroup:new{
-            align = "left",
-            make_title_row(title),
-            P.hairline(),
-            P.contentFrame({ with_vmargin(text_overlay) }, reader_text_area_h()),
-            make_page_indicator(cur_page, total_pages, _chapter_marks, on_tap_comments),
-            make_nav_row(index, #_ctx.chapters),
-        }
+        local body = build_reader_body(
+            title, text_overlay, cur_page, total_pages,
+            _chapter_marks, on_tap_comments, index, #_ctx.chapters
+        )
 
         if _panel then
             _panel:swapBody(body, chapter_close_guard, force_flash and "flash" or true, _nav, close_plugin_from_swipe)
@@ -2096,24 +2175,12 @@ local function open_index(index, resume, force_flash)
         end
 
         _scroll_w.onTapScrollText = function(self, ...)
-            local ges
-            for i = 1, select("#", ...) do
-                local a = select(i, ...)
-                if type(a) == "table" and a.pos and a.pos.x then
-                    ges = a
-                    break
-                end
-            end
+            local ges = extract_ges(...)
             if not ges then
                 return true -- position introuvable : on ignore, on ne devine pas
             end
-            local x = ges.pos.x
             guarded("tap page", function()
-                if x < Screen:getWidth() / 2 then
-                    ReaderView.prevPage()
-                else
-                    ReaderView.nextPage()
-                end
+                handle_reader_tap(ges)
             end)
             return true
         end
@@ -2278,8 +2345,7 @@ refresh_page_indicator = function()
     local chapter = _ctx.chapters[_ctx.index]
     if not chapter then return end
     local title = chapter.name or chapter.title or (T("Chapitre ") .. _ctx.index)
-    local row_h = title_row_metrics(title)
-    _title_extra_h = row_h - P.TITLE_H
+    _title_extra_h = header_hidden() and 0 or (title_row_metrics(title) - P.TITLE_H)
     local cur_page, total_pages = compute_page_progress()
     local text_row = HorizontalGroup:new{
         HorizontalSpan:new{ width = text_margin() },
@@ -2323,14 +2389,10 @@ refresh_page_indicator = function()
     local on_tap_comments = (not comments_hidden())
         and (ext and ext.chapterCommentsPanel and ext.parseChapterComments and chapter.path)
         and function() ReaderView.openChapterComments(chapter) end or nil
-    local body = VerticalGroup:new{
-        align = "left",
-        make_title_row(title),
-        P.hairline(),
-        P.contentFrame({ with_vmargin(text_overlay) }, reader_text_area_h()),
-        make_page_indicator(cur_page, total_pages, _chapter_marks, on_tap_comments),
-        make_nav_row(_ctx.index, #_ctx.chapters),
-    }
+    local body = build_reader_body(
+        title, text_overlay, cur_page, total_pages,
+        _chapter_marks, on_tap_comments, _ctx.index, #_ctx.chapters
+    )
     _panel:swapBody(body, chapter_close_guard, true, _nav, close_plugin_from_swipe)
 end
 
@@ -2346,16 +2408,13 @@ do
             local chapter = _ctx.chapters[_ctx.index]
             local title = chapter and (chapter.name or chapter.title) or (T("Chapitre ") .. tostring(_ctx.index))
             local cur_page, total_pages = compute_page_progress()
-            local body = VerticalGroup:new{
-                align = "left",
-                make_title_row(title),
-                P.hairline(),
-                P.contentFrame({ with_vmargin(HorizontalGroup:new{
+            local body = build_reader_body(
+                title,
+                HorizontalGroup:new{
                     HorizontalSpan:new{ width = text_margin() }, _scroll_w,
-                    HorizontalSpan:new{ width = text_margin() } }) }, reader_text_area_h()),
-                make_page_indicator(cur_page, total_pages, nil, nil),
-                make_nav_row(_ctx.index, #_ctx.chapters),
-            }
+                    HorizontalSpan:new{ width = text_margin() } },
+                cur_page, total_pages, nil, nil, _ctx.index, #_ctx.chapters
+            )
             _panel:swapBody(body, chapter_close_guard, true, _nav, close_plugin_from_swipe)
         end)
     end
@@ -2595,6 +2654,21 @@ local function build_settings_body()
             end,
         },
         make_settings_row{
+            icon = "title", right = "switch", switch_on = not header_hidden(),
+            label = T("Barre d'en-tête : ") .. (header_hidden() and T("MASQUÉE") or T("AFFICHÉE")),
+            on_tap = function()
+                local hide = not header_hidden()
+                Settings:set("reader_hide_header", hide)
+                ReaderView.openSettings(true)
+                if hide then
+                    UIManager:show(InfoMessage:new{
+                        text = T("Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"),
+                        timeout = 4,
+                    })
+                end
+            end,
+        },
+        make_settings_row{
             icon = "night", right = "switch", switch_on = night_on,
             label = T("Mode nuit : ") .. (night_on and T("ACTIVÉ") or T("DÉSACTIVÉ")),
             on_tap = function()
@@ -2761,7 +2835,7 @@ end
 -- Question posée une seule fois : masquer le titre du chapitre dans le lecteur ?
 -- (la flèche retour et l'engrenage restent, le texte récupère la place).
 local function ask_hide_title_once()
-    if Settings:get("reader_hide_title_asked") then return end
+    if Settings:get("reader_hide_title_asked") or header_hidden() then return end
     local ConfirmBox = require("ui/widget/confirmbox")
     UIManager:show(ConfirmBox:new{
         text = T("Masquer le titre du chapitre pendant la lecture ?\n\nLes boutons flèche et réglages restent en haut, et le texte gagne de la place.\n\nTu pourras changer ça plus tard dans les Réglages de lecture (⚙) ou dans Paramètres."),

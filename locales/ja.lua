@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "破損した章：%d件（確認した章：%d件）。再ダウンロードしますか？",
     ["Retélécharger"] = "再ダウンロード",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d件の章を再ダウンロードできませんでした。",
+    ["Barre d'en-tête : "] = "ヘッダーバー：",
+    ["AFFICHÉE"] = "表示",
+    ["MASQUÉE"] = "非表示",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "ヘッダーバーを非表示にしました。\n\n左上：戻る\n右上：設定",
 }

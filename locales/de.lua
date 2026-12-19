@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d beschädigte(s) Kapitel von %d geprüften. Erneut herunterladen?",
     ["Retélécharger"] = "Erneut herunterladen",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "%d Kapitel konnten nicht erneut heruntergeladen werden.",
+    ["Barre d'en-tête : "] = "Kopfzeile: ",
+    ["AFFICHÉE"] = "ANGEZEIGT",
+    ["MASQUÉE"] = "AUSGEBLENDET",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Kopfzeile ausgeblendet.\n\nOben links: Zurück\nOben rechts: Einstellungen",
 }

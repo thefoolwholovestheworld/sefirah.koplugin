@@ -1286,4 +1286,8 @@ return {
     ["%d chapitre(s) abîmé(s) sur %d vérifiés. Les retélécharger ?"] = "%d capítulo(s) dañado(s) de %d comprobados. ¿Volver a descargarlos?",
     ["Retélécharger"] = "Volver a descargar",
     ["%d chapitre(s) n'ont pas pu être retéléchargés."] = "No se pudieron volver a descargar %d capítulo(s).",
+    ["Barre d'en-tête : "] = "Barra superior: ",
+    ["AFFICHÉE"] = "VISIBLE",
+    ["MASQUÉE"] = "OCULTA",
+    ["Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"] = "Barra superior oculta.\n\nArriba izquierda: volver\nArriba derecha: ajustes",
 }

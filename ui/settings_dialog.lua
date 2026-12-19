@@ -233,6 +233,22 @@ local function categories(refresh)
         },
         {
             {
+                text     = T("Barre d'en-tête : ") .. (Settings:get("reader_hide_header") == true and T("MASQUÉE") or T("AFFICHÉE")),
+                callback = function()
+                    local hide = Settings:get("reader_hide_header") ~= true
+                    Settings:set("reader_hide_header", hide)
+                    refresh()
+                    if hide then
+                        UIManager:show(InfoMessage:new{
+                            text = T("Barre d'en-tête masquée.\n\nHaut gauche : retour\nHaut droite : réglages"),
+                            timeout = 4,
+                        })
+                    end
+                end,
+            },
+        },
+        {
+            {
                 text     = T("La liste des chapitres suit la lecture : ") .. (Settings:get("chapters_follow_reading") ~= false and T("ACTIVÉ") or T("DÉSACTIVÉ")),
                 callback = function()
                     Settings:set("chapters_follow_reading", Settings:get("chapters_follow_reading") == false)
