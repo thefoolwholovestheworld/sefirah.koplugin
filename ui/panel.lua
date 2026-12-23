@@ -37,7 +37,11 @@ local _FILTER_ICON_PATH = _PLUGIN_ROOT .. "/resources/sort.png"
 -- Icône « Recevoir une source » (antenne), tout à gauche des icônes de la barre de titre de l'onglet Sources.
 local _RECEIVE_ICON_PATH = _PLUGIN_ROOT .. "/resources/receive.png"
 
+local _BELL_ICON_PATH = _PLUGIN_ROOT .. "/resources/bell.png"
+local _BELL_NEW_ICON_PATH = _PLUGIN_ROOT .. "/resources/bell_new.png"
+
 local P = {}
+P.ICON_UPDATE = _PLUGIN_ROOT .. "/resources/install.png"
 
 -- Icônes bitmap de la barre d'actions Détails/Chapitres (P.makeCustomActionBar).
 -- Mêmes contraintes que _SEARCH_ICON_PATH ci-dessus : on évite les glyphes
@@ -525,6 +529,59 @@ function P.makeTextBlock(text, max_chars, opts)
     return P.wrapTappable(frame, opts.callback)
 end
 
+-- Bloc image (GIF/image jointe à un commentaire) : même habillage que makeTextBlock.
+function P.makeImageBlock(bb, opts)
+    opts = opts or {}
+    local ImageWidget = require("ui/widget/imagewidget")
+    local width = opts.width or P.W
+    local iw = ImageWidget:new{
+        image = bb, image_disposable = false,
+        width = bb:getWidth(), height = bb:getHeight(), scale_factor = 1,
+    }
+    local pad_v = Screen:scaleBySize(6)
+    local frame = FrameContainer:new{
+        bordersize     = 0,
+        padding_left   = P.MARGIN,
+        padding_right  = P.MARGIN,
+        padding_top    = pad_v,
+        padding_bottom = pad_v,
+        width          = width,
+        background     = Blitbuffer.COLOR_WHITE,
+        iw,
+    }
+    return P.wrapTappable(frame, opts.callback)
+end
+
+-- Ouvre l'image en grand (visionneuse KOReader : zoom/glisser).
+function P.showImage(bb)
+    local ok, ImageViewer = pcall(require, "ui/widget/imageviewer")
+    if not ok or not bb then return end
+    UIManager:show(ImageViewer:new{
+        image = bb, image_disposable = false, fullscreen = true, with_title_bar = false,
+    })
+end
+
+-- Ajoute aux `rows` une ligne par image jointe (2 au plus). Image pas encore
+-- téléchargée : simple repère « [GIF] » / « [Image] ».
+function P.appendImageRows(rows, images, width)
+    if type(images) ~= "table" or #images == 0 then return end
+    local Avatars = require("core.avatars")
+    local max_w = math.min(width - 2 * P.MARGIN, math.floor(Screen:getWidth() * 0.9))
+    local max_h = math.floor(Screen:getHeight() * 0.50)
+    for n, im in ipairs(images) do
+        if n > 2 then break end
+        if type(im) == "table" then
+            local bb = (im.full and Avatars.getImage(im.full, max_w, max_h, true))
+                or Avatars.getImage(im.url, max_w, max_h, true)
+            if bb then
+                rows[#rows + 1] = P.makeImageBlock(bb, { width = width, callback = function() P.showImage(bb) end })
+            else
+                rows[#rows + 1] = P.makeTextBlock(im.kind == "gif" and "[GIF]" or "[Image]", 20, { width = width })
+            end
+        end
+    end
+end
+
 -- ── Detail header (cover + synopsis side by side) ────────────────────────────
 -- Emplacement de couverture à taille fixe à gauche (image centrée/ajustée à l'intérieur, même
 -- emprise quelles que soient les dimensions de l'illustration source) avec la ligne meta
@@ -606,6 +663,7 @@ function P.makeDetailHeader(cover_bb, meta_str, summary, max_chars, on_tap, cent
         text    = meta_str or "",
         face    = Font:getFace("cfont", 14),
         fgcolor = Blitbuffer.COLOR_GRAY,
+        max_width = text_w,   -- coupe avec « … » au lieu d'élargir la fiche
     }
 
     local display = (summary or ""):match("^%s*(.-)%s*$")
@@ -1078,6 +1136,7 @@ function P.makeSourceRow(name, subtitle, opts)
     local icon_path = opts.icon_file or _source_icon_path(opts.id)
     local mandatory_w0 = ((opts.mandatory and opts.mandatory ~= "") or opts.right_icon)
         and Screen:scaleBySize(90) or 0
+    if opts.update_callback then mandatory_w0 = Screen:scaleBySize(90) end
     local text_max_w = math.max(50, width - icon_size - 3 * P.MARGIN - mandatory_w0)
 
     local icon
@@ -1158,6 +1217,7 @@ function P.makeSourceRow(name, subtitle, opts)
 
     local mandatory_w = ((opts.mandatory and opts.mandatory ~= "") or opts.right_icon)
         and Screen:scaleBySize(90) or 0
+    if opts.update_callback then mandatory_w = Screen:scaleBySize(90) end
     local text_pad     = math.max(0, math.floor((icon_size - text_block:getSize().h) / 2))
     local text_wrapped = FrameContainer:new{
         bordersize     = 0,
@@ -1174,7 +1234,24 @@ function P.makeSourceRow(name, subtitle, opts)
         HorizontalSpan:new{ width = P.MARGIN },
         text_wrapped,
     }
-    if mandatory_w > 0 and opts.right_icon then
+    if opts.update_callback then
+        -- Bouton « MAJ » : icône de téléchargement + libellé, encadré.
+        local ImageWidget = require("ui/widget/imagewidget")
+        local ri = Screen:scaleBySize(20)
+        local button = FrameContainer:new{
+            bordersize = Screen:scaleBySize(1), radius = Screen:scaleBySize(6),
+            padding = Screen:scaleBySize(7), margin = 0, background = Blitbuffer.COLOR_WHITE,
+            HorizontalGroup:new{
+                align = "center",
+                ImageWidget:new{ file = P.ICON_UPDATE, width = ri, height = ri, original_in_nightmode = false },
+                HorizontalSpan:new{ width = Screen:scaleBySize(6) },
+                TextWidget:new{ text = T("MAJ"), face = Font:getFace("cfont", 14), bold = true },
+            },
+        }
+        table.insert(row_children, P.wrapTappable(CenterContainer:new{
+            dimen = Geom:new{ w = mandatory_w, h = icon_size }, button,
+        }, opts.update_callback))
+    elseif mandatory_w > 0 and opts.right_icon then
         local ImageWidget = require("ui/widget/imagewidget")
         local ri = Screen:scaleBySize(30)
         local right_icon_widget = CenterContainer:new{
@@ -1214,6 +1291,30 @@ function P.makeSourceRow(name, subtitle, opts)
         HorizontalGroup:new(row_children),
     }
     return P.wrapTappable(frame, opts.callback, opts.hold_callback)
+end
+
+-- Bouton « Tout mettre à jour », même contour que le bouton « MAJ » des lignes.
+function P.makeUpdateAllRow(label, callback)
+    local ImageWidget = require("ui/widget/imagewidget")
+    local ri, b, pad = Screen:scaleBySize(20), Screen:scaleBySize(1), Screen:scaleBySize(9)
+    local content = HorizontalGroup:new{
+        align = "center",
+        ImageWidget:new{ file = P.ICON_UPDATE, width = ri, height = ri, original_in_nightmode = false },
+        HorizontalSpan:new{ width = Screen:scaleBySize(8) },
+        TextWidget:new{ text = label, face = Font:getFace("cfont", 15), bold = true },
+    }
+    local button = FrameContainer:new{
+        bordersize = b, radius = Screen:scaleBySize(6), padding = 0, margin = 0,
+        background = Blitbuffer.COLOR_WHITE,
+        CenterContainer:new{
+            dimen = Geom:new{ w = P.W - 2 * P.MARGIN - 2 * b, h = content:getSize().h + 2 * pad },
+            content,
+        },
+    }
+    return CenterContainer:new{
+        dimen = Geom:new{ w = P.W, h = button:getSize().h + 2 * pad },
+        P.wrapTappable(button, callback),
+    }
 end
 
 -- ── About popup ───────────────────────────────────────────────────────────────
@@ -1483,7 +1584,7 @@ function P.makeAppTitleBar(on_tap)
 end
 
 -- Bascule « Novels | Mangas » affichée à la place du titre d'onglet.
--- kind_switch = { active = "novels"|"manga", on_select = function(kind) end }
+-- kind_switch = { active = "novels"|"manga"|"mixed", show_mixed = bool, on_select = function(kind) end }
 -- options.counts : nombres par type, qui servent aussi à désactiver un type vide
 -- (Bibliothèque). options.scope = "installed" | "available" : nombre d'extensions par
 -- type, uniquement pour accorder « Novel(s) » / « Manga(s) » (jamais de désactivation).
@@ -1495,7 +1596,8 @@ function P.kindSwitch(on_changed, options)
         pcall(function() label_counts = ExtMgr.kindCounts(options.scope == "available") end)
     end
     return {
-        active    = ExtMgr.currentKind(),
+        active    = ExtMgr.currentKind(options.mixed),
+        show_mixed = options.mixed and true or false,   -- 3e colonne « Mixtes » (Parcourir et Sources seulement)
         counts    = options.counts,
         label_counts = label_counts,
         on_select = function(kind)
@@ -1558,6 +1660,8 @@ function P.makeTabTitleBar(title, icons, on_title_tap, kind_switch)
             if n ~= nil then
                 if kind == "novels" then
                     text = n > 1 and T("Novels") or T("Novel")
+                elseif kind == "mixed" then
+                    text = n > 1 and T("Mixtes") or T("Mixte")
                 else
                     text = n > 1 and T("Mangas") or T("Manga")
                 end
@@ -1595,8 +1699,25 @@ function P.makeTabTitleBar(title, icons, on_title_tap, kind_switch)
             },
         }
         local c2, w2 = label_cell("manga", "Mangas")
-        switch_cells = { lead, c1, sep_frame, c2 }
-        title_natural_w = lead:getSize().w + w1 + sep:getSize().w + w2
+        local cells = { lead, c1, sep_frame, c2 }
+        local total_w = lead:getSize().w + w1 + sep:getSize().w + w2
+        if kind_switch.show_mixed then
+            local sep2 = TextWidget:new{ text = "|", face = face, fgcolor = Blitbuffer.COLOR_GRAY }
+            local sep2_frame = FrameContainer:new{
+                bordersize = 0, margin = 0, padding = 0, height = H, width = sep2:getSize().w,
+                VerticalGroup:new{
+                    align = "left",
+                    VerticalSpan:new{ width = math.floor((H - sep2:getSize().h) / 2) },
+                    sep2,
+                },
+            }
+            local c3, w3 = label_cell("mixed", "Mixtes")
+            cells[#cells + 1] = sep2_frame
+            cells[#cells + 1] = c3
+            total_w = total_w + sep2:getSize().w + w3
+        end
+        switch_cells = cells
+        title_natural_w = total_w
     else
         local title_widget = TextWidget:new{ text = title or "", face = face, bold = true }
         title_natural_w = title_widget:getSize().w + P.MARGIN
@@ -2082,6 +2203,12 @@ local FullScreenPanel = InputContainer:extend{
     nav            = nil,  -- { page, max_pages, on_prev, on_next, ... } — enables swipe paging
 }
 
+-- Heure et batterie par-dessus chaque écran.
+function FullScreenPanel:paintTo(bb, x, y)
+    InputContainer.paintTo(self, bb, x, y)
+    require("core.statusbar").paint(bb, x, y, P.W)
+end
+
 function FullScreenPanel:init()
     local W, H = P.W, P.H
     if Device:hasKeys() then
@@ -2268,6 +2395,16 @@ local function _buildTabBody(active_id, rows, title, close_fn, nav, actions)
     if actions.on_sort   then table.insert(icons, { image = _FILTER_ICON_PATH, callback = actions.on_sort   }) end
     -- Filtre de langues (Parcourir / Sources) : même icône que le tri (sort.png).
     if actions.on_lang   then table.insert(icons, { image = _FILTER_ICON_PATH, callback = actions.on_lang   }) end
+    -- Cloche des notifications, sur l'onglet Bibliothèque seulement (point noir = non lu).
+    if active_id == "library" then
+        local ok_n, unread = pcall(function() return require("core.notifs").hasUnread() end)
+        table.insert(icons, { image = (ok_n and unread) and _BELL_NEW_ICON_PATH or _BELL_ICON_PATH, callback = function()
+            require("ui.notifs").show(function()
+                local UI = require("ui.main_widget")
+                UI.show(UI.active_tab)
+            end)
+        end })
+    end
     table.insert(icons, { glyph = "⋮", callback = function() P.showHamburgerMenu(close_fn, actions.menu_extra_items) end })
 
     return VerticalGroup:new{
@@ -2548,6 +2685,7 @@ function P.showFilterPanel(title, groups, selection, on_apply, on_back)
                             if id == oid then present = true else list[#list + 1] = id end
                         end
                         if oid ~= "" and not present then list[#list + 1] = oid end
+                        if oid == "" then list = {} end -- « Tous » décoche tout
                         work[gkey] = table.concat(list, ",")
                     else
                         work[gkey] = (work[gkey] == oid) and gdefault or oid

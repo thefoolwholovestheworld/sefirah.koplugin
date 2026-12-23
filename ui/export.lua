@@ -260,6 +260,7 @@ local function run_manga_export(ctx, ext, chapters, title, out_dir, progress_msg
         end
         if popup then UIManager:close(popup); popup = nil end
 
+        require("core.notifs").add{ text = T("Export CBZ terminé : %d fichier(s)"):format(#exported) }
         UIManager:show(InfoMessage:new{
             text = string.format(
                 T("Export terminé.\n%d fichier%s CBZ enregistré(s) dans\n%s\n%s"),
@@ -538,6 +539,7 @@ function Export.run(ctx)
 
             local n_ok  = #results.exported
             local n_err = #results.errors
+            require("core.notifs").add{ text = T("Export EPUB terminé : %d fichier(s)"):format(n_ok) }
             UIManager:show(InfoMessage:new{
                 text = string.format(
                     T("Export terminé.\n%d fichier%s enregistré(s) dans\n%s\n%s"),

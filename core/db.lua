@@ -341,6 +341,7 @@ end
 
 local review_cache_dir = db_dir .. "/review_cache"
 local avatar_cache_dir = db_dir .. "/avatars"
+local image_cache_dir  = db_dir .. "/comment_images"   -- images / GIF joints aux commentaires
 
 local function ensure_review_cache_dir()
     ensure_dir()
@@ -407,6 +408,9 @@ function DB.loadChapterCommentsCache(source_id, chapter_path)
     local raw = f:read("*all"); f:close()
     local ok, data = pcall(JSON.decode, raw)
     if not ok or not data or not data.comments then return nil end
+    -- rev 2 : les commentaires portent maintenant `images` (GIF / images jointes).
+    -- Un cache plus ancien est ignoré pour être re-téléchargé avec les images.
+    if data.rev ~= 2 then return nil end
     return data
 end
 
@@ -416,7 +420,7 @@ function DB.saveChapterCommentsCache(source_id, chapter_path, comments, next_pag
     local path = chapter_comment_cache_dir .. "/" .. key .. ".json"
     local f = io.open(path, "w")
     if not f then return end
-    f:write(JSON.encode({ comments = comments, next_page = next_page, has_more = has_more, saved_at = os.time() }))
+    f:write(JSON.encode({ rev = 2, comments = comments, next_page = next_page, has_more = has_more, saved_at = os.time() }))
     f:close()
 end
 
@@ -468,6 +472,49 @@ function DB.saveAvatarCache(url, data)
     local f = io.open(avatar_cache_dir .. "/" .. avatar_key(url) .. ".img", "wb")
     if not f then return end
     f:write(data); f:close()
+end
+
+-- ── Cache des images jointes aux commentaires (GIF, images) ─────────────────
+-- Dossier séparé de celui des avatars : la purge des avatars supprime tout
+-- fichier > 96 Ko, ce qui effacerait ces images.
+local function ensure_image_cache_dir()
+    ensure_dir()
+    if lfs.attributes(image_cache_dir, "mode") ~= "directory" then lfs.mkdir(image_cache_dir) end
+end
+
+function DB.loadImageCache(url)
+    if not url or url == "" then return nil end
+    local path = image_cache_dir .. "/" .. avatar_key(url) .. ".img"
+    if lfs.attributes(path, "mode") ~= "file" then return nil end
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local data = f:read("*all"); f:close()
+    return data ~= "" and data or nil
+end
+
+function DB.saveImageCache(url, data)
+    if not url or url == "" or not data or #data == 0 then return end
+    ensure_image_cache_dir()
+    local f = io.open(image_cache_dir .. "/" .. avatar_key(url) .. ".img", "wb")
+    if not f then return end
+    f:write(data); f:close()
+end
+
+-- Garde au plus max_files images (les plus récentes).
+function DB.pruneImages(max_files)
+    if lfs.attributes(image_cache_dir, "mode") ~= "directory" then return end
+    local files = {}
+    for name in lfs.dir(image_cache_dir) do
+        if name ~= "." and name ~= ".." then
+            local p = image_cache_dir .. "/" .. name
+            local a = lfs.attributes(p)
+            if a and a.mode == "file" then files[#files + 1] = { p = p, t = a.modification or 0 } end
+        end
+    end
+    if max_files and #files > max_files then
+        table.sort(files, function(x, y) return x.t > y.t end)
+        for i = max_files + 1, #files do os.remove(files[i].p) end
+    end
 end
 
 return DB

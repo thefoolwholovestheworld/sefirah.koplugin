@@ -335,6 +335,11 @@ local function check_rewards(d)
                 d.xp = n(d.xp) + q.xp
                 d.pending_xp = math.max(0, n(d.pending_xp)) + q.xp
                 fresh[#fresh + 1] = q
+                local msg
+                if q.badge then msg = T("Badge débloqué : %s"):format(q.title)
+                elseif q.period == "achv" then msg = T("Succès débloqué : %s (+%d XP)"):format(q.title, q.xp)
+                else msg = T("Quête terminée : %s (+%d XP)"):format(q.title, q.xp) end
+                require("core.notifs").add{ key = "q:" .. key, text = msg }
             end
         end
     end
@@ -342,7 +347,14 @@ local function check_rewards(d)
 end
 
 -- Petit message discret quand une quête est terminée ou qu'un niveau est franchi.
+local function note_level(before, after)
+    if after > before then
+        require("core.notifs").add{ text = T("Niveau %d atteint !"):format(after) }
+    end
+end
+
 local function announce(fresh, level_before, level_after)
+    note_level(level_before, level_after)
     if not Settings:get("quest_notifications") then return end
     local lines = {}
     for i, q in ipairs(fresh) do
@@ -496,7 +508,9 @@ function Quests.touch()
     d.last_ts = 0     -- le temps passé hors lecture (menus, recherche…) ne compte jamais
     if not d.daily_open then
         d.daily_open = true
+        local before = level_of(d.xp)
         check_rewards(d)
+        note_level(before, level_of(d.xp))
     end
     save(d)
 end

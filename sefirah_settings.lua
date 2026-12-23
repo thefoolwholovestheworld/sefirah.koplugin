@@ -104,15 +104,14 @@ local DEFAULTS = {
     -- reader_nav_asked : la question posée à la 1re ouverture du lecteur a déjà reçu une réponse.
     reader_nav_buttons = true,
     reader_nav_asked   = false,
-    -- Lecteur de roman : masquer le titre du chapitre (la flèche retour et l'engrenage restent).
-    -- reader_hide_title_asked : la question posée à l'ouverture a déjà reçu une réponse.
-    reader_hide_title       = false,
-    reader_hide_title_asked = false,
     -- Lecteur de roman : masquer toute la barre d'en-tête (flèche retour, titre, engrenage).
     -- Remplacée par les gestes : tap haut-gauche = retour, tap haut-droite = réglages.
     reader_hide_header      = false,
     -- Lecteur de roman : marges haut/bas du texte (1 = Petites, 2 = Moyennes, 3 = Grandes).
     reader_margins_idx      = 1,
+    -- Filtre « contenu +18 » : true (défaut) = les œuvres adultes sont masquées de Parcourir
+    -- et de la recherche (cf. core/adult.lua).
+    adult_filter = true,
     -- Petits popups de quêtes / succès / niveau pendant la lecture : désactivés par défaut.
     quest_notifications = false,
     -- Alertes « nouveau chapitre » : "ask" (demander à chaque favori), "all", "none".

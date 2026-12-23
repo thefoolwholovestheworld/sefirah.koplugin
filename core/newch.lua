@@ -258,6 +258,14 @@ local function check_one(n)
 
     DB().update(n.source_id, n.path, { total_chapters = total, notified_count = total })
 
+    require("core.notifs").add{
+        key = "ch:" .. novel_key(n.source_id, n.path) .. ":" .. total,
+        text = (n.title or "?") .. " : " .. (total - base > 1
+            and (tostring(total - base) .. require("core.i18n").T(" nouveaux chapitres"))
+            or require("core.i18n").T("1 nouveau chapitre")),
+        source_id = n.source_id, path = n.path,
+    }
+
     local cover_bb
     pcall(function()
         local Screen = require("device").screen

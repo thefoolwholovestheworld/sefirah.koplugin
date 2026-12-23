@@ -2039,6 +2039,7 @@ local function fetch_reviews_page(ext, source_id, path, page, replace_first_page
                     if #avatar_urls > 0 then
                         Avatars.prefetch(avatar_urls)
                     end
+                    pcall(Avatars.prefetchImages, Avatars.imageUrls(data.reviews))
                 end)
                 if not ok_apply then
                     -- Le cache disque, le fusionnage ou les pdp ont échoué : on
@@ -2161,6 +2162,7 @@ local function build_review_item_rows(rev)
             callback = truncated and function() show_full_review(rev) end or nil,
         }))
     end
+    P.appendImageRows(rows, rev.images, width)
     if indent > 0 then
         for i, row in ipairs(rows) do
             rows[i] = FrameContainer:new{

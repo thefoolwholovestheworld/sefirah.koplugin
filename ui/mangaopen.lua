@@ -57,6 +57,7 @@ local ERRORS = {
     no_images      = "Aucune page disponible pour ce chapitre.",
     at_home_unavailable = "Le serveur d'images de MangaDex est indisponible. Réessaie plus tard.",
     no_pages       = "Aucune page disponible pour ce chapitre.",
+    ad_gate        = "Ce chapitre est protégé par une pub (« Ads » sur le site) : il faut la passer dans un navigateur. Ouvre-le sur le site, ou choisis un chapitre sans pub.",
     zip_failed     = "Impossible de créer le fichier CBZ (espace disque ?).",
     mkdir_failed   = "Impossible de créer le dossier de téléchargement.",
     no_space       = "Stockage plein : impossible de télécharger ce chapitre. Libère de l'espace sur la liseuse puis réessaie.",

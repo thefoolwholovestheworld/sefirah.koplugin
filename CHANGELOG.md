@@ -1,3 +1,34 @@
+# Sefirah v1.9
+
+## Français
+
+### Nouveautés
+- **Manhwa en lecture continue** : les images d'un chapitre s'enchaînent sans coupure. On descend en touchant l'écran (un toucher sur le côté descend d'un écran entier) ou en glissant vers le haut ; glisser vers le bas remonte. Un toucher ne fait plus jamais reculer, fini les sauts de la page 4/15 à la 3. L'appui long sur une case et le zoom restent disponibles, et un toucher revient à la bande. Le mode AUTO passe en lecture continue quand au moins un tiers des images sont hautes ; choisis MANHWA dans le menu du lecteur pour la forcer, ou MANGA pour revenir page par page.
+- **Blocage du contenu +18** : activé par défaut, il masque les œuvres pour adultes dans Parcourir et la recherche, pour toutes les sources. Les sources de manga en espagnol (Asia Lotus, Ragnarok Scanlation, Inmortal Scan…) sont vérifiées sur les genres de la fiche de chaque œuvre (plusieurs fiches à la fois) ; le résultat est gardé sur la liseuse, donc Parcourir n'est plus lent qu'à la première ouverture. Dans le doute (fiche illisible), l'œuvre reste masquée. Réglage : Paramètres › « Bloquer le contenu +18 » (le désactiver demande une confirmation). La Bibliothèque n'est pas filtrée.
+- **Heure et batterie** affichées en haut de chaque écran de Sefirah.
+- **Images et GIF dans les commentaires** : les commentaires et avis qui portent une pièce jointe l'affichent sous le texte, dans les avis, les commentaires de paragraphe et ceux de fin de chapitre. Un commentaire qui ne contient qu'un GIF est enfin visible. Sur liseuse, un GIF est montré en image fixe ; toucher l'image l'ouvre en grand.
+- **Classement en cache** : le classement (général et hebdo) et les œuvres populaires sont gardés sur la liseuse. Hors ligne ou si le serveur ne répond pas, la dernière copie s'affiche, avec la ligne « Dernière actualisation ».
+- **Extensions mixtes (mangas + romans)** : nouvelle colonne « Mixtes » à côté de Novels et Mangas, dans Parcourir et Sources. Première extension concernée : Inmortal Scan, dont les romans restaient introuvables.
+- **16 sources de manga en espagnol** : Dragon Translation, House of Otakus, Inmortal Scan, Inventario Oculto, Kazokuden, Marmota, Ragnarok Scanlation, Taurus Fansub, Yuri Online, Asia Lotus, ByMichi Scan, Cerberus Series, Neko Scans, Rakuen Translations, Uchuujin Projects et Under Translations. Liste, recherche, fiche, chapitres et lecture ; l'adresse du site se modifie dans Sources › ⚙. Les chapitres payants sont ignorés.
+- **Inmortal Scan : avis** : l'onglet Avis affiche les commentaires de la fiche (pseudo, avatar, date, 👍, réponses indentées) et la note moyenne du site.
+- **Inventario Oculto : avis et filtres** : l'onglet Avis lit les commentaires de la fiche, et la recherche avancée propose 47 genres, la condition OU/ET, le statut, le contenu adulte et l'année.
+- **Ragnarok Scanlation : filtres** : 39 genres (choix multiple), statut, contenu adulte et année de sortie, en plus du tri.
+- **Ragnarok Scanlation : chapitres « Ads »** : les chapitres cachés derrière la publicité du site sont masqués de la liste, car une liseuse ne peut pas passer la pub. Si l'un d'eux est ouvert quand même, un message explique qu'il faut passer la pub dans un navigateur.
+
+### Changements
+- **Images et GIF des commentaires plus grands** : l'image est téléchargée en pleine taille quand elle pèse moins de 500 Ko, puis affichée jusqu'à 90 % de la largeur et 50 % de la hauteur de l'écran, au lieu d'une miniature floue.
+- **NovelFire** : les longs romans se chargent beaucoup plus vite ; les anciens chapitres s'affichent sous la forme « Chapter N ».
+- **Nom de l'extension** : toucher le nom de l'extension ramène à son accueil, depuis n'importe quelle page ou recherche, et remet les filtres par défaut.
+
+### Corrections
+- **Parcourir : plus de romans en double** : quand un site répétait un titre ou renvoyait la même page au-delà de la dernière, le même roman s'affichait plusieurs fois (une recherche à un seul résultat en montrait 6).
+- **Images et GIF absents des commentaires** : les anciens caches de commentaires sont ignorés et les commentaires sont re-téléchargés avec leurs images.
+- **Recherche par auteur** : fonctionne sur Royal Road, AO3, ZonaTMO, MangaLivre et LNCrawler ; le bouton est masqué pour les sources qui ne la proposent pas.
+- **NovelFire** : quand le site est en panne (erreur 522), l'extension bascule sur son miroir NovelPhoenix.
+- **Inmortal Scan : synopsis tronqué** : le synopsis, les genres et le statut sont maintenant lus en entier.
+
+---
+
 # Sefirah v1.8.1
 
 ## Français
@@ -37,7 +68,7 @@
 - **Recherche par auteur** : bouton « Auteur » dans la recherche globale et par source (recherche dédiée sur Royal Road).
 - **Filtre de langue** : « Multilingue » devient une catégorie à part (en fin de liste). Les sources multilingues n'apparaissent plus dans chaque langue, seulement quand « Multilingue » est coché.
 - **Lectures récentes** : les œuvres lues sans être en bibliothèque apparaissent dans un historique séparé, sans être ajoutées à la Bibliothèque. Sur ta fiche de profil, tu choisis d'afficher tes lectures récentes ou tes livres favoris (Paramètres › Livres du profil). Le profil des autres joueurs montre aussi leurs lectures récentes.
-- **Classement** : 10 joueurs par page (glisser pour changer de page), ouverture plus rapide.
+- **Classement** : 15 joueurs sur la première page puis 20 par page (glisser pour changer de page), ouverture plus rapide.
 - **Succès rééquilibrés et remis à zéro** : les succès « Difficiles » rapportent désormais 4 000 à 10 000 XP (après le ×10 ci-dessus). Tous les succès (sauf « Niveau 4 » et « Niveau 12 ») sont remis à zéro et peuvent être refaits : leur progression repart de cette mise à jour. L'XP déjà gagnée est conservée. Les objectifs des succès Difficiles sont aussi relevés (par exemple 2 500 chapitres au lieu de 1 000).
 - **Quêtes rééquilibrées** : les objectifs grandissent beaucoup plus longtemps (ils s'arrêtaient au niveau 20), y compris ceux des quêtes du mois (jusqu'à ×2). L'XP des quêtes ne diminue pas avec le niveau.
 - **Écran Téléchargements** : onglets Romans / Manga, réglages de téléchargement dans le menu ⋮, ouverture directe sur la page du dernier téléchargement. Il a sa propre entrée dans l'onglet Plus, séparée de « Paramètres ».

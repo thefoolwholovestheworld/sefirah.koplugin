@@ -313,7 +313,7 @@ function Sources.build_rows()
     } or nil
 
     local actions = {
-        kind_switch = P.kindSwitch(function() _page = 1; rebuild() end, { scope = "available" }),
+        kind_switch = P.kindSwitch(function() _page = 1; rebuild() end, { scope = "available", mixed = true }),
         on_search = open_search,
         -- Icône antenne : reçoit une source envoyée depuis Sefirah Source Hub (code à 4 chiffres).
         on_receive = function()

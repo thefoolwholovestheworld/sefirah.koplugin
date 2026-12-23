@@ -214,19 +214,31 @@ local function categories(refresh)
         },
         {
             {
-                text     = T("Luminosité et chaleur en glissant sur les bords : ") .. on_off("brightness_swipe"),
+                text     = T("Bloquer le contenu +18 : ") .. (Settings:get("adult_filter") ~= false and T("ACTIVÉ") or T("DÉSACTIVÉ")),
                 callback = function()
-                    Settings:toggle("brightness_swipe")
-                    refresh()
+                    local function apply(v)
+                        Settings:set("adult_filter", v)
+                        pcall(function() require("ui.browse")._page_cache = {} end)
+                        refresh()
+                    end
+                    if Settings:get("adult_filter") ~= false then
+                        UIManager:show(ConfirmBox:new{
+                            text = T("Désactiver le blocage du contenu +18 ?\n\nLes œuvres pour adultes réapparaîtront dans Parcourir et la recherche."),
+                            ok_text = T("Désactiver"),
+                            cancel_text = T("Annuler"),
+                            ok_callback = function() apply(false) end,
+                        })
+                    else
+                        apply(true)
+                    end
                 end,
             },
         },
         {
             {
-                text     = T("Titre du chapitre : ") .. (Settings:get("reader_hide_title") == true and T("MASQUÉ") or T("AFFICHÉ")),
+                text     = T("Luminosité et chaleur en glissant sur les bords : ") .. on_off("brightness_swipe"),
                 callback = function()
-                    Settings:set("reader_hide_title", Settings:get("reader_hide_title") ~= true)
-                    Settings:set("reader_hide_title_asked", true)
+                    Settings:toggle("brightness_swipe")
                     refresh()
                 end,
             },

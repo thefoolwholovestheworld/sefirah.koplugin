@@ -9,6 +9,8 @@ local InputDialog = require("ui/widget/inputdialog")
 local InfoMessage = require("ui/widget/infomessage")
 local Online      = require("core.online")
 local ExtMgr      = require("core.extmgr")
+local Adult  = require("core.adult")   -- filtre +18 (bloqué par défaut)
+local Uniq   = require("core.uniq")   -- anti-doublons des listes (toutes extensions)
 local Covers      = require("core.covers")
 local Settings    = require("sefirah_settings")
 local P           = require("ui.panel")
@@ -302,37 +304,41 @@ local function open_search()
     -- Doit être fait AVANT InputDialog:new : le clavier lit le réglage à sa création.
     local restore_keyboard = use_source_keyboard(ext)
     local dlg
+    local buttons = {
+        { text = T("Annuler"), callback = function() UIManager:close(dlg) end },
+    }
+    -- « Auteur » : seulement pour les sources qui savent vraiment chercher par auteur.
+    if ext and ext.searchByAuthor then
+        buttons[#buttons + 1] = {
+            text     = T("Auteur"),
+            callback = function()
+                local term = dlg:getInputText()
+                UIManager:close(dlg)
+                if term and term ~= "" then
+                    Browse._search      = term
+                    Browse._search_mode = "author"
+                    Browse.fetchAndShow(sid, 1, term)
+                end
+            end,
+        }
+    end
+    buttons[#buttons + 1] = {
+        text             = T("Titre"),
+        is_enter_default = true,
+        callback         = function()
+            local term = dlg:getInputText()
+            UIManager:close(dlg)
+            if term and term ~= "" then
+                Browse._search      = term
+                Browse._search_mode = nil
+                Browse.fetchAndShow(sid, 1, term)
+            end
+        end,
+    }
     dlg = InputDialog:new{
         title      = T("Rechercher — ") .. (meta.name or sid),
         input_hint = (ext and ext.searchHint) or T("Titre du roman..."),
-        buttons    = {{
-            { text = T("Annuler"), callback = function() UIManager:close(dlg) end },
-            {
-                text     = T("Auteur"),
-                callback = function()
-                    local term = dlg:getInputText()
-                    UIManager:close(dlg)
-                    if term and term ~= "" then
-                        Browse._search      = term
-                        Browse._search_mode = "author"
-                        Browse.fetchAndShow(sid, 1, term)
-                    end
-                end,
-            },
-            {
-                text             = T("Titre"),
-                is_enter_default = true,
-                callback         = function()
-                    local term = dlg:getInputText()
-                    UIManager:close(dlg)
-                    if term and term ~= "" then
-                        Browse._search      = term
-                        Browse._search_mode = nil
-                        Browse.fetchAndShow(sid, 1, term)
-                    end
-                end,
-            },
-        }},
+        buttons    = { buttons },
     }
     -- Quelle que soit la façon dont la boîte se ferme (boutons, tap à côté,
     -- touche retour), on restaure le clavier d'origine.
@@ -506,6 +512,7 @@ function Browse.globalSearch(term, mode)
                         local ok, res = pcall(source_search, ext, q, mode)
                         if ok and res then
                             local novels = res.novels or res
+                            if Adult.blocked() then novels = Adult.filterDeep(ext, novels) end   -- fiches lues en parallèle
                             for n = 1, #novels do
                                 local nv = novels[n]
                                 local key = nv.path or nv.sourceUrl or nv.name or nv.title
@@ -516,7 +523,9 @@ function Browse.globalSearch(term, mode)
                                     else
                                         score = match_score(nv.name or nv.title or "", term)
                                     end
-                                    if score > 0 then
+                                    if score > 0 and Adult.blocked() and Adult.isAdult(nv) then
+                                        seen[key] = true   -- contenu +18 : écarté
+                                    elseif score > 0 then
                                         seen[key] = true
                                         table.insert(results, { source_id = m.id, source_name = m.name or m.id, novel = nv, score = score })
                                         kept = kept + 1
@@ -646,10 +655,96 @@ local function build_global_rows()
     return rows, title, nav
 end
 
+-- Mise à jour d'une source depuis Parcourir (bouton « MAJ »).
+local function confirm_update(meta, upd)
+    local InfoMessage = require("ui/widget/infomessage")
+    UIManager:show(require("ui/widget/confirmbox"):new{
+        text = T("Mettre à jour la source ") .. meta.name .. " (v" .. tostring(upd.version) .. ") ?",
+        ok_text = T("Mettre à jour"),
+        ok_callback = function()
+            require("ui/network/manager"):runWhenOnline(function()
+                local ok, err = require("core.catalog").install(upd)
+                if ok then rebuild() end
+                UIManager:show(InfoMessage:new{
+                    text = ok and (T("Source mise à jour : ") .. meta.name)
+                        or (T("Installation impossible : ") .. tostring(err)),
+                    timeout = 3,
+                })
+            end)
+        end,
+    })
+end
+
+local function pending_updates()
+    local Catalog, list = require("core.catalog"), {}
+    for _, m in ipairs(ExtMgr.installed()) do
+        local upd = Catalog.updateFor(m.id)
+        if upd then list[#list + 1] = { meta = m, upd = upd } end
+    end
+    return list
+end
+
+-- Installe toutes les mises à jour, une par une, avec l'avancement à l'écran.
+local function update_all()
+    require("ui/network/manager"):runWhenOnline(function()
+        local InfoMessage = require("ui/widget/infomessage")
+        local Catalog = require("core.catalog")
+        local list, done, failed = pending_updates(), 0, {}
+        local i, info = 0, nil
+        local function nxt()
+            if info then UIManager:close(info); info = nil end
+            i = i + 1
+            local item = list[i]
+            if not item then
+                rebuild()
+                local text = string.format(T("%d extension(s) mise(s) à jour."), done)
+                if #failed > 0 then text = text .. "\n" .. T("Échec : ") .. table.concat(failed, ", ") end
+                UIManager:show(InfoMessage:new{ text = text, timeout = 4 })
+                return
+            end
+            info = InfoMessage:new{ text = string.format(T("Mise à jour %d/%d : %s…"), i, #list, item.meta.name) }
+            UIManager:show(info)
+            UIManager:forceRePaint()
+            UIManager:scheduleIn(0.2, function()
+                local ok, res = pcall(Catalog.install, item.upd)
+                if ok and res then done = done + 1
+                else failed[#failed + 1] = item.meta.name end
+                nxt()
+            end)
+        end
+        nxt()
+    end)
+end
+
+-- Prépare Parcourir pour afficher la page de la liste qui contient cette source.
+function Browse.focusSource(id)
+    for _, m in ipairs(ExtMgr.installed()) do
+        if m.id == id then
+            ExtMgr.setKind(ExtMgr.kindOf(id))
+            Browse._state, Browse._focus = "picker", id
+            return true
+        end
+    end
+    return false
+end
+
 local function build_source_picker_rows()
     local SefirahUI  = require("ui.main_widget")
     local installed = ExtMgr.visible()
     local rows = {}
+
+    -- Source demandée mais masquée par le filtre de langues : on l'ajoute en tête.
+    local focus, focus_row = Browse._focus, nil
+    Browse._focus = nil
+    if focus then
+        local shown = false
+        for _, m in ipairs(installed) do shown = shown or m.id == focus end
+        if not shown then
+            for _, m in ipairs(ExtMgr.installed()) do
+                if m.id == focus then table.insert(installed, 1, m); break end
+            end
+        end
+    end
 
     if #installed == 0 then
         table.insert(rows, P.makeRow(T("Aucune source installée — allez dans l'onglet Sources"), {
@@ -657,14 +752,16 @@ local function build_source_picker_rows()
             callback = function() SefirahUI.show("sources") end,
         }))
         return rows, T("Parcourir"), nil, {
-            kind_switch = P.kindSwitch(function() Browse._picker_page = 1; rebuild() end, { scope = "installed" }),
+            kind_switch = P.kindSwitch(function() Browse._picker_page = 1; rebuild() end, { scope = "installed", mixed = true }),
         }
     end
 
     for _, meta in ipairs(installed) do
         local m = meta
+        local upd = require("core.catalog").updateFor(m.id)
         table.insert(rows, P.makeSourceRow(m.name, (m.lang or "en"):upper(), {
             id        = m.id,
+            update_callback = upd and function() confirm_update(m, upd) end or nil,
             callback  = function()
                 Browse._source_id = m.id
                 Browse._search    = nil
@@ -683,6 +780,7 @@ local function build_source_picker_rows()
                 rebuild()
             end,
         }))
+        if m.id == focus then focus_row = rows[#rows] end
     end
 
     -- Pagination : avec 15 sources natives + NovelFrance, la liste ne tient pas sur
@@ -697,6 +795,12 @@ local function build_source_picker_rows()
     -- (moins une marge de sécurité P.MARGIN), quitte à laisser une extension
     -- de moins sur la page plutôt que de risquer un débordement.
     local budget = P.CONTENT_H - P.MARGIN
+    -- « Tout mettre à jour » : en haut de chaque page, dès qu'une mise à jour attend.
+    local pending, all_row = #pending_updates(), nil
+    if pending > 0 then
+        all_row = P.makeUpdateAllRow(string.format(T("Tout mettre à jour (%d)"), pending), update_all)
+        budget = budget - all_row:getSize().h
+    end
     local pages, cur, used = {}, {}, 0
     for _, r in ipairs(rows) do
         local h = r:getSize().h
@@ -710,8 +814,16 @@ local function build_source_picker_rows()
     table.insert(pages, cur)
 
     local max_pages = #pages
+    if focus_row then
+        for i, page_rows in ipairs(pages) do
+            for _, r in ipairs(page_rows) do
+                if r == focus_row then Browse._picker_page = i end
+            end
+        end
+    end
     if Browse._picker_page > max_pages then Browse._picker_page = max_pages end
     local visible = pages[Browse._picker_page]
+    if all_row then table.insert(visible, 1, all_row) end
 
     local nav = max_pages > 1 and {
         page        = Browse._picker_page,
@@ -724,7 +836,7 @@ local function build_source_picker_rows()
     } or nil
 
     local actions = {
-        kind_switch = P.kindSwitch(function() Browse._picker_page = 1; rebuild() end, { scope = "installed" }),
+        kind_switch = P.kindSwitch(function() Browse._picker_page = 1; rebuild() end, { scope = "installed", mixed = true }),
         on_search = Browse.globalSearchPrompt,
         on_lang = function()
             LangFilter.show(function()
@@ -811,6 +923,24 @@ local function save_filters(source_id, is_search)
     copy._ui = I18n.lang()   -- langue de Sefirah au moment du choix (voir get_filters)
     all[store] = copy
     Settings:set("browse_filters", all)
+end
+
+-- Remet les filtres d'une source (liste et recherche) par défaut, y compris ceux
+-- mémorisés entre deux sessions. Renvoie true si la liste était filtrée.
+local function reset_filters(source_id)
+    local changed = false
+    local cur = get_filters(source_id)
+    for _, f in ipairs(get_filter_defs(source_id) or {}) do
+        if cur[f.key] ~= filter_default(f) then changed = true end
+    end
+    local Settings = require("sefirah_settings")
+    local all = Settings:get("browse_filters") or {}
+    for _, store in ipairs({ source_id, source_id .. ":search" }) do
+        Browse._filters[store] = nil
+        all[store] = nil
+    end
+    Settings:set("browse_filters", all)
+    return changed
 end
 
 local function result_title()
@@ -1360,16 +1490,16 @@ function Browse.build_rows()
                 Browse._state = "picker"
                 rebuild()
             end,
-            -- Toucher le titre ("NovelFrance — "recherche"") efface directement la
-            -- recherche en cours et recharge la page « Populaire » (page 1, sans terme).
+            -- Toucher le nom de l'extension ramène à son accueil, depuis n'importe
+            -- quelle page de la liste ou depuis une recherche (page 1, sans terme).
+            -- Source à fandoms (AO3) : son accueil est le menu des fandoms.
             on_title_tap = function()
                 local x = ExtMgr.get(Browse._source_id)
+                local filtered = reset_filters(Browse._source_id)
                 if x and x.fandomList then
                     Browse._search = nil
-                    Browse._state  = "fandoms"
-                    rebuild()
-                elseif Browse._search then
-                    Browse._search = nil
+                    Browse.openFandoms()
+                elseif filtered or Browse._search or (Browse._page or 1) > 1 or #(Browse._novels or {}) == 0 then
                     Browse.fetchAndShow(Browse._source_id, 1, nil)
                 end
             end,
@@ -1468,6 +1598,12 @@ function Browse.fetchAndShow(source_id, page, search_term)
                 for i = #all_novels, capacity + 1, -1 do all_novels[i] = nil end
                 Browse._page_buffer[page + 1] = rest
             end
+            -- Anti-doublons : un site qui renvoie la même page au-delà de la dernière (ou qui répète
+            -- un titre) faisait apparaître le même roman plusieurs fois. On retient ce qui est déjà
+            -- affiché sur les pages précédentes et dans la réserve de cette page.
+            local seen = {}
+            for p = 1, page - 1 do Uniq.mark(seen, Browse._page_cache and Browse._page_cache[p]) end
+            Uniq.mark(seen, all_novels)
             local err
             -- Distinct from `err` (a Lua error from pcall): this is a normal
             -- return value some extensions set (res.error) when they detect
@@ -1529,6 +1665,16 @@ function Browse.fetchAndShow(source_id, page, search_term)
 
                 if err then break end
 
+                -- Une page ne contenant que des titres déjà vus = fin des résultats (traitée comme une page vide).
+                if novels then novels = Uniq.fresh(novels, seen) end
+
+                -- Filtre +18 : une page entièrement masquée n'est pas la fin des résultats, on passe à la suivante.
+                local adult_removed = 0
+                if novels then novels, adult_removed = Adult.filterDeep(ext, novels) end
+
+                if novels and #novels == 0 and adult_removed > 0 then
+                    src_page = src_page + 1
+                else
                 if not novels or #novels == 0 then
                     -- La page source n'existait pas vraiment / était vide —
                     -- ne pas la compter comme consommée, pour que retaper sur Suivant plus tard
@@ -1555,6 +1701,7 @@ function Browse.fetchAndShow(source_id, page, search_term)
                     src_page = src_page + 1
                     break
                 end
+                end  -- filtre +18
             end
 
             -- src_page pointe maintenant vers la première page source *non consommée* —

@@ -177,14 +177,6 @@ local NOVEL_TITLE_ROW_H = 0 -- supprimé : aucun titre de roman gris au-dessus d
 local function nav_buttons_on()
     return Settings:get("reader_nav_buttons") ~= false
 end
--- Titre du chapitre masqué (choix posé à la 1re ouverture, modifiable dans les
--- Réglages de lecture ⚙ et dans Paramètres) : la barre du haut ne garde que la
--- flèche retour et l'engrenage, sur une ligne plus basse → le texte gagne la
--- différence de hauteur (cf. title_row_metrics / _title_extra_h négatif).
-local HIDDEN_BAR_H = Screen:scaleBySize(36)
-local function title_hidden()
-    return Settings:get("reader_hide_title") == true
-end
 -- Barre d'en-tête complètement masquée (flèche retour, titre, engrenage) :
 -- le texte récupère toute la hauteur de la barre et de son séparateur ;
 -- un tap en haut-gauche revient en arrière, un tap en haut-droite ouvre les réglages.
@@ -215,15 +207,12 @@ end
 local function title_row_metrics(title, keep_title)
     local BTN_W = Screen:scaleBySize(48)
     local title_w = math.max(Screen:scaleBySize(160), P.W - 2 * BTN_W - GEAR_BTN_SIZE - Screen:scaleBySize(8))
-    if title_hidden() and not keep_title then
-        return HIDDEN_BAR_H, title_w
-    end
     local face = Font:getFace("cfont", 18)
     local probe = TextBoxWidget:new{
         text = clean_reader_title(title),
         face = face,
         bold = true,
-        width = title_w,
+        width = title_w - Screen:scaleBySize(110),
         alignment = "center",
     }
     local natural_h = probe:getSize().h
@@ -907,7 +896,6 @@ end
 -- localement la même mise en page avec bg_color()/fg_color().
 local function make_reader_title_bar(title, on_back, keep_title)
     local H, title_w = title_row_metrics(title, keep_title)
-    local hide_title = title_hidden() and not keep_title
     local bface = Font:getFace("cfont", 22)
     local BTN_W = Screen:scaleBySize(48)
     local spacer_w = BTN_W
@@ -937,19 +925,14 @@ local function make_reader_title_bar(title, on_back, keep_title)
     -- retour à la ligne. Le titre reste donc entièrement dans la zone centrale
     -- et ne peut plus passer sous la flèche de retour ou l'engrenage.
     local title_widget
-    if hide_title then
-        -- Titre masqué : zone centrale vide (la flèche et l'engrenage restent).
-        title_widget = TextWidget:new{ text = " ", face = Font:getFace("cfont", 1), fgcolor = bg_color() }
-    else
-        title_widget = TextBoxWidget:new{
-            text      = clean_reader_title(title),
-            face      = Font:getFace("cfont", 18),
-            bold      = true,
-            width     = title_w,
-            height    = H - Screen:scaleBySize(4),
-            alignment = "center",
-        }
-    end
+    title_widget = TextBoxWidget:new{
+        text      = clean_reader_title(title),
+        face      = Font:getFace("cfont", 18),
+        bold      = true,
+        width     = title_w - Screen:scaleBySize(110),
+        height    = H - Screen:scaleBySize(4),
+        alignment = "center",
+    }
     local title_frame = FrameContainer:new{
         bordersize = 0, padding = 0,
         width = title_w, height = H,
@@ -1009,16 +992,6 @@ local function make_title_row(title)
     -- Le titre est centré : on laisse une bande suffisamment large pour son
     -- texte et bloque les deux côtés. Le côté droit s'arrête avant l'engrenage.
     local arrow_zone_w = Screen:scaleBySize(64)
-    if title_hidden() then
-        -- Titre masqué : toute la zone entre la flèche et l'engrenage est
-        -- bloquée (un tap dans le vide ne ferme pas le chapitre).
-        local gear_w = math.min(GEAR_BTN_SIZE, row_h)
-        return OverlapGroup:new{
-            title_bar,
-            eat_tap(arrow_zone_w, math.max(0, P.W - gear_w - arrow_zone_w), row_h, 0),
-            make_settings_gear_button(row_h),
-        }
-    end
     local title_start_x = math.floor((P.W - TITLE_ACTIVE_W) / 2)
     local left_block_x = arrow_zone_w
     local left_block_w = math.max(0, title_start_x - arrow_zone_w)
@@ -1132,9 +1105,9 @@ end
 -- Ligne : icône · libellé (aligné à gauche) · élément de droite.
 -- opts.right : "chevron" (défaut), "stepper" (− / +) ou "switch".
 -- Hauteur identique partout, séparateur gris fin ajouté par l'appelant.
--- Les 9 lignes se partagent toute la hauteur sous l'en-tête (8 séparateurs entre elles),
+-- Les 8 lignes se partagent toute la hauteur sous l'en-tête (7 séparateurs entre elles),
 -- pour que l'écran soit rempli jusqu'en bas ; jamais sous 48 px.
-local SETTINGS_ROWS = 9
+local SETTINGS_ROWS = 8
 local SETTINGS_ROW_H = math.max(48, math.floor((P.SUB_H - (SETTINGS_ROWS - 1) * P.HAIRLINE) / SETTINGS_ROWS))
 
 local function make_settings_row(opts)
@@ -2645,15 +2618,6 @@ local function build_settings_body()
             on_tap = function() ReaderView.openDictionary() end,
         },
         make_settings_row{
-            icon = "title",
-            label = T("Titre du chapitre : ") .. (title_hidden() and T("MASQUÉ") or T("AFFICHÉ")),
-            on_tap = function()
-                Settings:set("reader_hide_title", not title_hidden())
-                Settings:set("reader_hide_title_asked", true)
-                ReaderView.openSettings(true)
-            end,
-        },
-        make_settings_row{
             icon = "title", right = "switch", switch_on = not header_hidden(),
             label = T("Barre d'en-tête : ") .. (header_hidden() and T("MASQUÉE") or T("AFFICHÉE")),
             on_tap = function()
@@ -2832,27 +2796,6 @@ end
 
 -- ── Public ────────────────────────────────────────────────────────────────────
 
--- Question posée une seule fois : masquer le titre du chapitre dans le lecteur ?
--- (la flèche retour et l'engrenage restent, le texte récupère la place).
-local function ask_hide_title_once()
-    if Settings:get("reader_hide_title_asked") or header_hidden() then return end
-    local ConfirmBox = require("ui/widget/confirmbox")
-    UIManager:show(ConfirmBox:new{
-        text = T("Masquer le titre du chapitre pendant la lecture ?\n\nLes boutons flèche et réglages restent en haut, et le texte gagne de la place.\n\nTu pourras changer ça plus tard dans les Réglages de lecture (⚙) ou dans Paramètres."),
-        ok_text = T("Masquer"),
-        cancel_text = T("Garder"),
-        ok_callback = function()
-            Settings:set("reader_hide_title", true)
-            Settings:set("reader_hide_title_asked", true)
-            pcall(reapply_reader_settings)
-        end,
-        cancel_callback = function()
-            Settings:set("reader_hide_title", false)
-            Settings:set("reader_hide_title_asked", true)
-        end,
-    })
-end
-
 -- ctx = { source_id, ext, novel, chapters (liste ordonnée) }
 -- start_index : chapitre à ouvrir en premier (1-based)
 function ReaderView.open(ctx, start_index)
@@ -2888,18 +2831,14 @@ function ReaderView.open(ctx, start_index)
                 ok_callback = function()
                     Settings:set("reader_nav_buttons", true)
                     Settings:set("reader_nav_asked", true)
-                    UIManager:nextTick(ask_hide_title_once)
                 end,
                 cancel_callback = function()
                     Settings:set("reader_nav_buttons", false)
                     Settings:set("reader_nav_asked", true)
                     pcall(reapply_reader_settings)
-                    UIManager:nextTick(ask_hide_title_once)
                 end,
             })
         end)
-    else
-        UIManager:nextTick(ask_hide_title_once)
     end
 end
 
@@ -3176,6 +3115,7 @@ local function build_comment_item_rows(c, popup_w, comment_trunc)
             callback = truncated and function() show_full_comment_text(author, c.content) end or nil,
         }))
     end
+    P.appendImageRows(rows, c.images, width)
     if indent > 0 then
         for i, row in ipairs(rows) do
             rows[i] = FrameContainer:new{
@@ -3470,6 +3410,7 @@ local function show_chapter_comments_panel(state)
                         state.comments, state.next_page, state.has_more)
                     local avatar_urls = chapter_avatar_urls(state.comments)
                     if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
+                    pcall(Avatars.prefetchImages, Avatars.imageUrls(state.comments))
                 else
                     state.has_more = false
                     UIManager:show(InfoMessage:new{ text = T("Impossible d'actualiser les commentaires."), timeout = 3 })
@@ -3527,6 +3468,7 @@ local function show_chapter_comments_panel(state)
                     end
                     local avatar_urls = chapter_avatar_urls(data.comments)
                     if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
+                    pcall(Avatars.prefetchImages, Avatars.imageUrls(data.comments))
                     state.advance   = true   -- se place sur la page suivante (nouveaux commentaires)
                     state.has_more  = data.has_more or false
                     state.next_page = data.next_page or (state.next_page + 1)
@@ -3681,6 +3623,7 @@ function ReaderView.openChapterComments(chapter)
 
     local cached = DB.loadChapterCommentsCache(source_id, chapter.path)
     if cached and cached.comments and #cached.comments > 0 then
+        Avatars.prefetchImagesIfOnline(Avatars.imageUrls(cached.comments))
         show_chapter_comments_panel{
             ext = ext, path = chapter.path, source_id = source_id,
             comments = cached.comments, has_more = cached.has_more or false,
@@ -3711,6 +3654,7 @@ function ReaderView.openChapterComments(chapter)
 
             local avatar_urls = chapter_avatar_urls(comments)
             if #avatar_urls > 0 then pcall(Avatars.prefetch, avatar_urls) end
+            pcall(Avatars.prefetchImages, Avatars.imageUrls(comments))
 
             pcall(DB.saveChapterCommentsCache, source_id, chapter.path, comments, next_page, has_more)
 
@@ -3748,6 +3692,7 @@ function ReaderView.openParagraphThread(chapter_id, paragraph_id, paragraph_prev
     local cached = chapter_cache_key
         and Cache.getParagraphComments(_ctx.source_id, _ctx.novel.path or "", chapter_cache_key, paragraph_id)
     if cached then
+        Avatars.prefetchImagesIfOnline(Avatars.imageUrls(cached))
         show_comments_panel(cached, anchor_y)
         return
     end
@@ -3809,6 +3754,7 @@ function ReaderView.openParagraphThread(chapter_id, paragraph_id, paragraph_prev
             if #avatar_urls > 0 then
                 pcall(Avatars.prefetch, avatar_urls)
             end
+            pcall(Avatars.prefetchImages, Avatars.imageUrls(comments))
 
             show_comments_panel(comments, anchor_y)
         end)

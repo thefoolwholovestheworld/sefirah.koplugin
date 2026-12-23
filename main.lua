@@ -3,7 +3,7 @@
 -- Sefirah is a FORK of Mythos by unitreign (GPL-3.0), modified by thefoolwholovestheworld.
 
 -- Sefirah — point d'entrée principal du plugin.
-_G.SEFIRAH_VERSION = "1.8.1"
+_G.SEFIRAH_VERSION = "1.9"
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local UIManager       = require("ui/uimanager")
@@ -30,12 +30,12 @@ local _main_dir = (debug.getinfo(1, "S").source or ""):match("^@?(.+)/[^/]+%.lua
 local REQUIRED_FILES = {
     "sefirah_settings.lua",
     "core/i18n.lua", "core/db.lua", "core/cache.lua", "core/covers.lua", "core/epub.lua",
-    "core/avatars.lua", "core/extmgr.lua", "core/net.lua", "core/online.lua", "core/http.lua", "core/newch.lua",
+    "core/avatars.lua", "core/extmgr.lua", "core/net.lua", "core/online.lua", "core/http.lua", "core/newch.lua", "core/notifs.lua", "core/notifchecks.lua", "ui/notifs.lua",
     "core/manga.lua", "core/parallel.lua", "core/dlqueue.lua", "core/stats.lua", "core/quests.lua", "core/night.lua", "core/translate.lua", "core/emoji.lua",
     "ui/main_widget.lua", "ui/library.lua", "ui/browse.lua", "ui/detail.lua", "ui/sources.lua",
     "ui/panel.lua", "ui/mangaopen.lua", "ui/export.lua", "ui/readerview.lua", "ui/imagereader.lua",
     "ui/settings_dialog.lua", "ui/newch_popups.lua", "ui/lang_filter.lua", "ui/translate_lang.lua", "ui/downloads.lua", "ui/progress.lua", "ui/pdp.lua", "core/imagesearch.lua",
-    "ui/friends.lua", "core/leaderboard.lua", "core/dnsbypass.lua",
+    "ui/friends.lua", "core/leaderboard.lua", "core/dnsbypass.lua", "core/adult.lua",
 }
 
 local function missing_files()
@@ -121,7 +121,8 @@ local function open_sefirah()
             Browse.on_novel_tap = function(source_id, novel_meta)
                 SefirahUI.active_tab = "browse"
                 Detail.on_back = nil
-                Detail.fetch(source_id, novel_meta.path or novel_meta.sourceUrl or "")
+                -- Source mixte : l'élément porte l'id de sa source fille (manga ou roman).
+                Detail.fetch(novel_meta.source_id or source_id, novel_meta.path or novel_meta.sourceUrl or "")
             end
 
             _ready = true
@@ -131,6 +132,7 @@ local function open_sefirah()
         dlog("pile avant ouverture:", SefirahUI.stackDesc and SefirahUI.stackDesc())
         local raised = SefirahUI.raiseToFront and SefirahUI.raiseToFront()
         if raised then dlog("ecrans Sefirah recouverts par d'autres widgets -> remontes au sommet") end
+        pcall(function() require("core.notifchecks").run() end)
         SefirahUI.show("library")
         dlog("show termine, panneau a l'ecran:", SefirahUI.isPanelShown and SefirahUI.isPanelShown())
         UIManager:scheduleIn(1, function()
@@ -209,6 +211,7 @@ function Sefirah:init()
     end)
     -- Alertes « nouveau chapitre » : boucle unique pour toute la session KOReader.
     pcall(function() require("core.newch").start() end)
+    pcall(function() require("core.notifchecks").start() end)
     -- File de téléchargement : reprend celle de la session précédente, s'il en reste une.
     pcall(function() require("core.dlqueue").init() end)
     -- v1.4.1 : les chapitres Novelfire téléchargés avant la correction contiennent « Could not
@@ -287,6 +290,7 @@ end
 function Sefirah:onNetworkConnected()
     dlog("evenement NetworkConnected")
     pcall(function() require("core.newch").onNetworkConnected() end)
+    pcall(function() require("core.notifchecks").run() end)
     -- Reprise de la file de téléchargement après une coupure réseau.
     pcall(function() require("core.dlqueue").onNetworkConnected() end)
 end

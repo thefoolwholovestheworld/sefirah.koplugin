@@ -271,6 +271,11 @@ end
 -- Petit cache LRU en mémoire : la vue lecteur peut demander les commentaires
 -- de nombreux paragraphes du même chapitre. Sans cela, chaque demande relisait
 -- et décodait le même JSON depuis le stockage de la liseuse.
+-- Version du format des commentaires en cache. Passée à 2 quand les commentaires
+-- ont gagné le champ `images` (GIF / images jointes) : un fichier écrit avant
+-- n'a pas ces champs, il est donc ignoré (et re-téléchargé) au lieu d'être
+-- affiché tel quel, sans les GIF.
+local COMMENTS_SCHEMA_REV = 2
 local COMMENTS_CACHE_LIMIT = 12
 local _comments_cache = {}
 local _comments_lru = {}
@@ -315,13 +320,14 @@ local function read_comments_file(source_id, novel_path, chapter_path)
     end
     local raw = f:read("*all"); f:close()
     local ok, data = pcall(JSON.decode, raw)
-    if not ok or type(data) ~= "table" then data = {} end
+    if not ok or type(data) ~= "table" or data.__rev ~= COMMENTS_SCHEMA_REV then data = {} end
     remember_comments(path, data)
     return data
 end
 
 local function write_comments_file(source_id, novel_path, chapter_path, by_paragraph)
     ensure_dirs()
+    by_paragraph.__rev = COMMENTS_SCHEMA_REV
     local ok_enc, encoded = pcall(JSON.encode, by_paragraph)
     if not ok_enc then return false end
     local path = comments_path(source_id, novel_path, chapter_path)

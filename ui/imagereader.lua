@@ -28,6 +28,10 @@
 --     appui long sur une case                  la case est agrandie au maximum
 --     glisser (zoomé)                          déplacer la page
 --     boutons de page, touche Retour           page suivante / précédente, fermer
+--   Bande continue (manhwa) : les images s'enchaînent sans coupure.
+--     toucher (hors centre) / glisser vers le haut ou la gauche   descendre
+--     glisser vers le bas                                          remonter
+--     appui long / écarter     gros plan ; un toucher revient à la bande
 --   Page suivante sur la dernière page : chapitre suivant (si auto_next) ou
 --   fermeture ; dans les deux cas page == total, donc « lu ».
 local UIManager       = require("ui/uimanager")
@@ -457,6 +461,11 @@ local Reader = InputContainer:extend{
     covers_fullscreen = true,
 }
 
+function Reader:paintTo(bb, x, y)
+    InputContainer.paintTo(self, bb, x, y)
+    require("core.statusbar").paint(bb, x, y, self.dimen.w)
+end
+
 function Reader:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
     self._enter = "top"
@@ -467,6 +476,8 @@ function Reader:init()
     self._cuts = {}           -- n° de fichier -> coupes des tranches
     self._sc = {}             -- n° de page -> page mise à l'échelle (tranches)
     self.zoom, self.cx, self.cy = 1, 0, 0
+    self._hh, self.top, self.off = {}, self.page, 0
+    self._cont = self:_wantsContinuous()
     self._preload = function()
         if self._gone or self._busy then return end
         local u = self.units[self.page + 1]
@@ -514,7 +525,7 @@ function Reader:_get(i)
         -- « manga_rotate_spread »). Tout le reste (zoom, coupes) travaille ensuite
         -- sur l'image déjà tournée.
         local rot = Settings:get("manga_rotate_spread") or "off"
-        if c and rot ~= "off" and self.dimen.w < self.dimen.h
+        if c and rot ~= "off" and not self._cont and self.dimen.w < self.dimen.h
            and c:getWidth() >= c:getHeight() * 1.1 then
             local ok, rb = pcall(function()
                 return c:rotatedCopy(rot == "ccw" and 270 or 90)
@@ -562,8 +573,10 @@ end
 function Reader:_trim()
     local cur = self.units[self.page]
     local ci = cur and cur.i or 1
+    local first, last = ci, ci
+    if self._cont and not self._solo then first, last = self.top, self._last or self.top end
     for i, bb in pairs(self._cache) do
-        if math.abs(i - ci) > 1 then
+        if i < first - 1 or i > last + 1 then
             if bb then bb:free() end
             self._cache[i] = nil
             self._cuts[i] = nil
@@ -748,6 +761,143 @@ function Reader:_buildView()
     return CenterContainer:new{ dimen = self.dimen, img }
 end
 
+-- ── Bande continue (manhwa) ──────────────────────────────────────────────────
+-- Toutes les images, à pleine largeur, mises bout à bout. La position est
+-- (self.top = image en haut de l'écran, self.off = pixels déjà passés dedans).
+local SCROLL_STEP = 0.85   -- un toucher descend de 85 % de l'écran
+local SIDE_STEP   = 1.0    -- un toucher sur le côté (30 % gauche / droite) descend d'un écran entier
+
+-- MANHWA : toujours. AUTO : si au moins un tiers des images sont hautes.
+function Reader:_wantsContinuous()
+    local mode = Settings:get("manga_mode") or "auto"
+    if mode ~= "auto" then return mode == "manhwa" end
+    local tall = 0
+    for _, f in ipairs(self.files) do
+        local w, h = image_size(f)
+        if w and h * self.dimen.w / w > self.dimen.h * 1.5 then tall = tall + 1 end
+    end
+    return tall > 0 and tall * 3 >= #self.files
+end
+
+-- Hauteur à l'écran de l'image i (mise à la largeur de l'écran).
+function Reader:_height(i)
+    local v = self._hh[i]
+    if not v then
+        local w, h = image_size(self.files[i])
+        if not w then
+            local bb = self:_get(i)
+            if bb then w, h = bb:getWidth(), bb:getHeight() end
+        end
+        v = w and math.max(1, math.floor(h * self.dimen.w / w + 0.5)) or math.floor(self.dimen.h / 2)
+        self._hh[i] = v
+    end
+    return v
+end
+
+-- Ramène (top, off) dans la bande : passe d'une image à l'autre et ne
+-- descend jamais plus bas que le dernier écran.
+function Reader:_clampScroll()
+    local n, sh = #self.files, self.dimen.h
+    local i, off = self.top, math.floor(self.off + 0.5)
+    while off < 0 and i > 1 do i = i - 1; off = off + self:_height(i) end
+    off = math.max(0, off)
+    while i < n and off >= self:_height(i) do off = off - self:_height(i); i = i + 1 end
+
+    local left, j = self:_height(i) - off, i
+    while left < sh and j < n do j = j + 1; left = left + self:_height(j) end
+    self._atBottom = left <= sh
+    if left < sh then
+        off = off - (sh - left)
+        while off < 0 and i > 1 do i = i - 1; off = off + self:_height(i) end
+        off = math.max(0, off)
+    end
+    self.top, self.off = i, off
+    self._atTop = i == 1 and off == 0
+    -- Numéro affiché : l'image en haut de l'écran ; tout en bas = dernière (« lu »).
+    self.page = (self._atBottom and not self._atTop) and n or i
+end
+
+-- Compose un écran à partir des images qui se suivent. Seule la partie
+-- visible de chaque image est mise à l'échelle (économise la mémoire).
+function Reader:_buildStrip()
+    self:_clampScroll()
+    local sw, sh = self.dimen.w, self.dimen.h
+    local ctype
+    local first_bb = self:_get(self.top)
+    if first_bb then ctype = first_bb:getType() end
+    local view = Blitbuffer.new(sw, sh, ctype)
+    view:paintRect(0, 0, sw, sh, Blitbuffer.COLOR_WHITE)
+    local i, off, y = self.top, self.off, 0
+    while y < sh and i <= #self.files do
+        local full = self:_height(i)
+        local show = math.min(sh - y, full - off)
+        local bb = self:_get(i)
+        if bb and show > 0 then
+            local iw, ih = bb:getWidth(), bb:getHeight()
+            local s = sw / iw
+            local sy = math.min(ih - 1, math.floor(off / s))
+            local skip = math.max(0, math.floor(off - sy * s + 0.5))
+            local rows = math.max(1, math.min(ih - sy, math.ceil((skip + show) / s)))
+            local crop = Blitbuffer.new(iw, rows, bb:getType())
+            crop:blitFrom(bb, 0, 0, 0, sy, iw, rows)
+            local th = math.max(1, math.floor(rows * s + 0.5))
+            local scaled = RenderImage:scaleBlitBuffer(crop, sw, th, true)
+            view:blitFrom(scaled, 0, y, 0, skip, sw, math.min(show, th - skip))
+            scaled:free()
+        end
+        self._last = i
+        y = y + math.max(0, show)
+        i, off = i + 1, 0
+    end
+    local img = ImageWidget:new{
+        image = view, image_disposable = true,
+        width = sw, height = sh, scale_factor = 0, alpha = false,
+    }
+    self._img = img
+    return CenterContainer:new{ dimen = self.dimen, img }
+end
+
+-- Fait défiler la bande de dy pixels d'écran (positif = vers le bas).
+function Reader:scroll(dy)
+    if dy > 0 and self._atBottom then
+        if self.has_next and self.auto_next then return self:requestChapter(1) end
+        return self:close()
+    end
+    if dy < 0 and self._atTop then return end
+    local old = self.page
+    self.off = self.off + dy
+    self._turns = self._turns + 1
+    self:_render(true, true)
+    if self.page ~= old and self.on_page then pcall(self.on_page, self.page, #self.units) end
+end
+
+-- Image et position (en pixels d'origine) sous un point de l'écran.
+function Reader:_locate(sx, sy)
+    local i, y = self.top, self.off + sy
+    while i < #self.files and y >= self:_height(i) do y = y - self:_height(i); i = i + 1 end
+    local bb = self:_get(i)
+    if not bb then return nil end
+    local k = bb:getWidth() / self.dimen.w
+    return i, bb, sx * k, math.min(bb:getHeight() - 1, y * k)
+end
+
+-- Gros plan temporaire sur une image de la bande (zoom, case).
+function Reader:_enterSolo(i, zoom, cx, cy)
+    self._solo = { page = self.page }
+    self.page, self.zoom, self.cx, self.cy = i, zoom, cx, cy
+    self._panel = nil
+end
+
+function Reader:_leaveSolo()
+    self.page = self._solo.page
+    self._solo, self._panel, self.zoom = nil, nil, 1
+    if self._zb then
+        if self._zb.bb then self._zb.bb:free() end
+        self._zb = nil
+    end
+    self:_render(true)
+end
+
 -- Petit « 12 / 34 » en bas de page (réglage « manga_pageinfo »).
 function Reader:_footer()
     if not Settings:get("manga_pageinfo") then return nil end
@@ -810,7 +960,7 @@ function Reader:_render(partial_only, fast)
     local frame = FrameContainer:new{
         bordersize = 0, padding = 0, margin = 0,
         background = Blitbuffer.COLOR_WHITE,
-        self:_buildView(),
+        (self._cont and not self._solo) and self:_buildStrip() or self:_buildView(),
     }
     local layers = { dimen = self.dimen, frame }
     local footer = self:_footer()
@@ -845,6 +995,7 @@ function Reader:gotoPage(n, from_end)
         return self:close()
     end
     self.page = n
+    self.top, self.off, self._solo = n, 0, nil
     self.zoom = 1
     self._panel = nil
     if self._zb then
@@ -858,6 +1009,10 @@ end
 
 -- dir = +1 : page suivante ; -1 : page précédente.
 function Reader:step(dir)
+    if self._cont then
+        if self._solo then return self:_leaveSolo() end
+        return self:scroll(dir * math.floor(self.dimen.h * SCROLL_STEP))
+    end
     -- Page haute : on fait défiler d'un écran (90 %) avant de changer de page.
     if self._tall and self.zoom > 1.001 and self._s0 then
         local s = self._s0 * self.zoom
@@ -869,6 +1024,18 @@ end
 
 -- ── Zoom et déplacement ──────────────────────────────────────────────────────
 function Reader:setZoom(z, top)
+    if self._cont then
+        if z <= 1.001 then
+            if self._solo then self:_leaveSolo() end
+            return
+        end
+        if not self._solo then
+            local i, _, px, py = self:_locate(self.dimen.w / 2, self.dimen.h / 2)
+            if not i then return end
+            self:_enterSolo(i, z, px, py)
+            return self:_render(true)
+        end
+    end
     if z > 1.001 and self.zoom <= 1.001 then
         self.cx = (self._rx or 0) + (self._iw or 0) / 2
         self.cy = (self._ry or 0) + (self._ih or 0) / 2
@@ -880,6 +1047,16 @@ function Reader:setZoom(z, top)
 end
 
 function Reader:zoomBy(dir)
+    if self._cont then
+        if dir < 0 then return self:setZoom(1) end
+        if self._solo then return self:setZoom(self.zoom * 1.5) end
+        local i, bb, px, py = self:_locate(self.dimen.w / 2, self.dimen.h / 2)
+        if not i then return end
+        local iw, ih = bb:getWidth(), bb:getHeight()
+        local s0 = math.min(self.dimen.w / iw, self.dimen.h / ih)
+        self:_enterSolo(i, math.max(1, 1.5 * (self.dimen.w / iw) / s0), px, py)
+        return self:_render(true)
+    end
     local z, target = self.zoom, nil
     if dir > 0 then
         for _, l in ipairs(ZOOM_LEVELS) do
@@ -895,6 +1072,7 @@ end
 
 -- Page remplissant la largeur de l'écran, calée en haut (pages doubles, webtoons).
 function Reader:fitWidth()
+    if self._cont then return self:setZoom(1) end   -- la bande est déjà à pleine largeur
     if not self._s0 or not self._iw then return end
     local z = (self.dimen.w / self._iw) / self._s0
     self:setZoom(math.max(1, z), true)
@@ -977,6 +1155,8 @@ function Reader:swap(opts)
     self.zoom = 1
     self._turns = 0
     self._enter = "top"
+    self._hh, self.top, self.off, self._solo, self._panel = {}, self.page, 0, nil, nil
+    self._cont = self:_wantsContinuous()
     self:_render()
     if self.on_page then pcall(self.on_page, self.page, #self.units) end
     return true
@@ -1030,6 +1210,17 @@ function Reader:cycleMode()
         self._zb = nil
     end
     self._enter = "top"
+    if self._solo then self.page, self._solo = self._solo.page, nil end
+    self._panel = nil
+    if not self._cont then self.top, self.off = self.page, 0 end
+    self._cont = self:_wantsContinuous()
+    self.page = self.top
+    -- Le cache peut contenir des pages tournées : on repart de zéro.
+    for k, bb in pairs(self._cache) do
+        if bb then bb:free() end
+        self._cache[k] = nil
+    end
+    self._rot = {}
     self:_render()
 end
 
@@ -1119,6 +1310,19 @@ function Reader:onTapPage(_, ges)
         self:showMenu()
         return true
     end
+    if self._cont then
+        local y, h = ges.pos.y, self.dimen.h
+        if self._solo then
+            self:_leaveSolo()
+        elseif x > w * 0.3 and x < w * 0.7 and y > h * 0.3 and y < h * 0.7 then
+            self:showMenu()
+        elseif x < w * 0.3 or x > w * 0.7 then
+            self:scroll(math.floor(h * SIDE_STEP))   -- côté : plus loin
+        else
+            self:step(1)          -- jamais de retour en arrière par un toucher
+        end
+        return true
+    end
     if self._tall and self.zoom > 1.001 then
         local y, h = ges.pos.y, self.dimen.h
         if x > w * 0.3 and x < w * 0.7 and y > h * 0.3 and y < h * 0.7 then
@@ -1140,13 +1344,20 @@ end
 
 function Reader:onSwipePage(_, ges)
     if self._busy then return true end
-    if self.zoom <= 1.001 then
+    if self.zoom <= 1.001 and not self._solo then
         local ok_b, Brightness = pcall(require, "core.brightness")
         if ok_b and Brightness.handleSwipe(ges) then return true end
     end
     local d = ges.direction or ""
     local west, east = d:find("west") ~= nil, d:find("east") ~= nil
     local north, south = d:find("north") ~= nil, d:find("south") ~= nil
+    if self._cont and not self._solo then
+        local dist = math.max(tonumber(ges.distance) or 0, self.dimen.h * 0.25) * 1.8
+        dist = math.floor(math.min(dist, self.dimen.h * SCROLL_STEP))
+        if south then self:scroll(-dist)
+        elseif north or west then self:scroll(dist) end
+        return true
+    end
     if self.zoom > 1.001 then
         -- Zoomé : le glissement déplace la page (doigt vers la gauche = on voit la droite).
         local dist = (tonumber(ges.distance) or 0) * (self._tall and 1.8 or 1)
@@ -1164,17 +1375,26 @@ end
 
 -- Appui long : repère la case sous le doigt et l'agrandit au maximum.
 function Reader:zoomToPanel(sx, sy)
-    local u = self.units[self.page]
-    local bb = u and self:_get(u.i)
-    if not bb or not self._s0 or not self._iw then return end
     local sw, sh = self.dimen.w, self.dimen.h
-    local rx, ry, rw, rh = self._rx or 0, self._ry or 0, self._iw, self._ih
-    local z = self.zoom > 1.001 and self.zoom or 1
-    local s = self._s0 * z
-    local ccx, ccy = rx + rw / 2, ry + rh / 2
-    if z > 1 then ccx, ccy = self.cx, self.cy end
-    local px = ccx + (sx - sw / 2) / s
-    local py = ccy + (sy - sh / 2) / s
+    local bb, rx, ry, rw, rh, px, py, s0, strip_i
+    if self._cont and not self._solo then
+        strip_i, bb, px, py = self:_locate(sx, sy)
+        if not strip_i then return end
+        rx, ry, rw, rh = 0, 0, bb:getWidth(), bb:getHeight()
+        s0 = math.min(sw / rw, sh / rh)
+    else
+        local u = self.units[self.page]
+        bb = u and self:_get(u.i)
+        if not bb or not self._s0 or not self._iw then return end
+        s0 = self._s0
+        rx, ry, rw, rh = self._rx or 0, self._ry or 0, self._iw, self._ih
+        local z = self.zoom > 1.001 and self.zoom or 1
+        local s = s0 * z
+        local ccx, ccy = rx + rw / 2, ry + rh / 2
+        if z > 1 then ccx, ccy = self.cx, self.cy end
+        px = ccx + (sx - sw / 2) / s
+        py = ccy + (sy - sh / 2) / s
+    end
     local function getlum(x, y) return bb:getPixel(x, y):getColor8().a end
     local ok, X0, Y0, X1, Y1 = pcall(find_panel, getlum, rx, ry, rw, rh, px, py)
     if not ok then
@@ -1189,7 +1409,8 @@ function Reader:zoomToPanel(sx, sy)
     X0, X1 = math.max(rx, X0 - 1), math.min(rx + rw, X1 + 1)
     Y0, Y1 = math.max(ry, Y0 - 1), math.min(ry + rh, Y1 + 1)
     w, h = X1 - X0, Y1 - Y0
-    local zoom = math.max(1, math.min(8, math.min(sw / w, sh / h) / self._s0))
+    local zoom = math.max(1, math.min(8, math.min(sw / w, sh / h) / s0))
+    if strip_i then self:_enterSolo(strip_i, zoom) end
     self.zoom = zoom
     self.cx, self.cy = (X0 + X1) / 2, (Y0 + Y1) / 2
     self._panel = { X0, Y0, X1, Y1 }

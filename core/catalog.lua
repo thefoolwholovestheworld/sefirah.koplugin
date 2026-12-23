@@ -60,7 +60,7 @@ local function parse(j)
                     id = s.id, name = tostring(s.name or s.id), site = type(s.site) == "string" and s.site or nil,
                     lang = type(s.lang) == "string" and s.lang or "multi",
                     version = tostring(s.version or "0.0.0"), runtime = "lua",
-                    type = s.type == "manga" and "manga" or nil,
+                    type = (s.type == "manga" or s.type == "mixed") and s.type or nil,
                     remote = true, hub_file = file, hub_status = s.status,
                     hub_icon = type(s.icon) == "string" and resolve(s.icon) or nil,
                 }
@@ -112,6 +112,29 @@ function Catalog.refresh()
     _stamp = os.time()
     local S = settings()
     if S then S:set("hub_cache", { t = _stamp, list = list }) end
+    for _, m in ipairs(list) do
+        if Catalog.updateFor(m.id) then
+            require("core.notifs").add{
+                source_id = m.id,
+                key = "src:" .. tostring(m.id) .. ":" .. tostring(m.version),
+                text = T("Mise à jour disponible pour la source %s"):format(tostring(m.name or m.id)),
+            }
+        end
+    end
+    -- Extensions ajoutées au catalogue depuis la dernière lecture (la 1re fois : simple mémorisation).
+    if S then
+        local known = S:get("notif_known_sources")
+        local now = {}
+        for _, m in ipairs(list) do
+            now[m.id] = true
+            if type(known) == "table" and not known[m.id] then
+                pcall(Catalog.fetchIcon, m)
+                require("core.notifs").add{ key = "newsrc:" .. tostring(m.id), source_id = m.id,
+                    text = T("Nouvelle extension au catalogue : %s"):format(tostring(m.name or m.id)) }
+            end
+        end
+        if next(now) then S:set("notif_known_sources", now) end
+    end
     publish(list)
     return true, changed
 end
@@ -132,12 +155,27 @@ end
 
 -- Entrée du catalogue plus récente que la source posée sur la liseuse (seulement pour les
 -- sources qui viennent du Hub).
+-- Version écrite dans le fichier déjà présent sur la liseuse (ou nil).
+local function file_version(id)
+    if not tostring(id):match("^[%w_%-]+$") then return nil end
+    local f = io.open(_plugin_dir .. "/extensions/" .. id .. ".lua", "rb")
+    if not f then return nil end
+    local body = f:read("*all")
+    f:close()
+    return body:match('%f[%w_]version%s*=%s*"([%d%.]+)"')
+end
+
 function Catalog.updateFor(id)
     local S = settings()
     local mine = S and (S:get("hub_versions") or {})[id]
     if not mine then return nil end
     for _, m in ipairs(Catalog.entries()) do
-        if m.id == id and newer(m.version, mine) then return m end
+        if m.id == id and newer(m.version, mine) then
+            -- Fichier déjà à jour (ex. copié avec le plugin) : rien à proposer.
+            local here = file_version(id)
+            if here and not newer(m.version, here) then return nil end
+            return m
+        end
     end
     return nil
 end
@@ -198,7 +236,12 @@ function Catalog.install(m)
     end
     local Net = require("core.net")
     local body, code = Net.get(m.hub_file, { timeout = 15, deadline = 40, no_gzip = true })
-    if not body then return nil, tostring(code) end
+    if not body then
+        if tostring(code):find("404", 1, true) then
+            return nil, T("fichier introuvable sur le site (erreur 404)")
+        end
+        return nil, tostring(code)
+    end
     if #body < 50 or #body > MAX_SIZE then return nil, T("Fichier vide ou trop gros.") end
     local chunk, err = (loadstring or load)(body, "=" .. m.id)   -- compile seulement
     if not chunk then return nil, T("Erreur de syntaxe : ") .. tostring(err) end

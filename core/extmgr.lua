@@ -26,6 +26,25 @@ local metas = {}
 
 local loaded = {}
 
+-- Extensions MIXTES (mangas + romans dans le même site, type = "mixed") : le fichier expose deux sources
+-- filles (x.parts), chacune de son propre type. Elles ne sont jamais listées (ni dans Sources ni dans
+-- Parcourir) : Parcourir ouvre chaque titre avec l'id de sa fille, si bien que le lecteur d'images, le
+-- lecteur de texte, la Bibliothèque et les téléchargements n'ont rien de particulier à gérer.
+local children, childmeta = {}, {}
+local function register_children(pid, x)
+    if type(x) ~= "table" or x.type ~= "mixed" or type(x.parts) ~= "table" then return end
+    for _, p in ipairs(x.parts) do
+        if type(p) == "table" and type(p.id) == "string" and p.id ~= pid then
+            children[p.id] = p
+            childmeta[p.id] = {
+                id = p.id, name = p.name or x.name or pid, site = p.site or x.site,
+                lang = p.lang or x.lang or "en", version = p.version or x.version or "0.0.0",
+                runtime = "lua", type = p.type, parent = pid,
+            }
+        end
+    end
+end
+
 -- Sources du catalogue en ligne (Sefirah Source Hub) pas encore téléchargées : voir core/catalog.lua.
 local remote = {}
 function ExtMgr.setRemote(list) remote = type(list) == "table" and list or {} end
@@ -45,15 +64,20 @@ end
 
 function ExtMgr.refreshSite(id, site)
     for _, m in ipairs(metas) do if m.id == id then m.site = site end end
+    for cid, cm in pairs(childmeta) do
+        if cm.parent == id then cm.site = site; if children[cid] then children[cid].site = site end end
+    end
 end
 
 local function loadone(id)
     if loaded[id] then return loaded[id] end
+    if children[id] then return children[id] end   -- source fille d'une extension mixte : pas de fichier à elle
 
     -- Extension livrée avec le plugin (extensions/<id>.lua).
     local ok, x = pcall(dofile, _plugin_dir .. "/extensions/" .. id .. ".lua")
     if ok and type(x) == "table" then
         loaded[id] = x
+        register_children(id, x)
         return x
     end
     logger.err("Sefirah: impossible de charger l'extension", id, tostring(x))
@@ -88,6 +112,7 @@ do
         local ok, x = pcall(dofile, _plugin_dir .. "/extensions/" .. id .. ".lua")
         if ok and type(x) == "table" and x.id == id then
             loaded[id] = x
+            register_children(id, x)
             metas[#metas + 1] = {
                 id = id, name = x.name or id, site = x.site, lang = x.lang or "en",
                 version = x.version or "0.0.0", runtime = "lua",
@@ -108,6 +133,7 @@ function ExtMgr.addFile(id)
         return false, ok and "id différent du nom de fichier" or tostring(x)
     end
     loaded[id] = x
+    register_children(id, x)
     local meta
     for _, m in ipairs(metas) do if m.id == id then meta = m end end
     if not meta then meta = { id = id }; metas[#metas + 1] = meta end
@@ -131,6 +157,7 @@ end
 -- et tout passait pour un roman. On le lit donc ici, une seule fois, sans toucher au réseau.
 local _remote_tried = false
 function ExtMgr.getMeta(id)
+    if childmeta[id] then return childmeta[id] end
     for _, m in ipairs(metas) do
         if m.id == id then return m end
     end
@@ -191,6 +218,7 @@ end
 -- Installée = cochée dans les réglages ET fichier présent : si le .lua a été supprimé, la source
 -- n'est plus « installée » (plus d'engrenage fantôme), elle redevient téléchargeable depuis le Hub.
 function ExtMgr.isInstalled(id)
+    if childmeta[id] then return ExtMgr.isInstalled(childmeta[id].parent) end   -- source fille : suit son extension
     return installed_set()[id] == true and available(id)
 end
 
@@ -271,19 +299,26 @@ end
 -- ── Type de contenu : « novels » ou « manga » (bascule Novels | Mangas en haut) ──
 function ExtMgr.kindOf(id)
     local m = ExtMgr.getMeta(id)
-    return (m and m.type == "manga") and "manga" or "novels"
+    if m and m.type == "manga" then return "manga" end
+    if m and m.type == "mixed" then return "mixed" end
+    return "novels"
 end
 
-function ExtMgr.currentKind()
-    return require("sefirah_settings"):get("content_kind") == "manga" and "manga" or "novels"
+-- with_mixed : seuls Parcourir et Sources ont la 3e colonne « Mixtes » ; partout ailleurs (Bibliothèque…)
+-- « mixed » se ramène à « novels » (sans modifier le réglage mémorisé).
+function ExtMgr.currentKind(with_mixed)
+    local k = require("sefirah_settings"):get("content_kind")
+    if k == "manga" then return "manga" end
+    if k == "mixed" and with_mixed then return "mixed" end
+    return "novels"
 end
 
 function ExtMgr.setKind(k)
-    require("sefirah_settings"):set("content_kind", k == "manga" and "manga" or "novels")
+    require("sefirah_settings"):set("content_kind", (k == "manga" or k == "mixed") and k or "novels")
 end
 
 local function filter_by_kind(all)
-    local k, r = ExtMgr.currentKind(), {}
+    local k, r = ExtMgr.currentKind(true), {}
     for _, m in ipairs(all) do
         if ExtMgr.kindOf(m.id) == k then r[#r + 1] = m end
     end
@@ -293,7 +328,7 @@ end
 -- Nombre de sources par type { novels = n, manga = n } (filtre de langue appliqué),
 -- parmi les sources installées ou, avec all_sources, toutes les sources disponibles.
 function ExtMgr.kindCounts(all_sources)
-    local c = { novels = 0, manga = 0 }
+    local c = { novels = 0, manga = 0, mixed = 0 }
     for _, m in ipairs(filter_by_lang(all_sources and with_remote() or ExtMgr.installed(), all_sources)) do
         local k = ExtMgr.kindOf(m.id)
         c[k] = c[k] + 1

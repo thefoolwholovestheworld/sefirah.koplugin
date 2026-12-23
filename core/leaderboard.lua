@@ -117,6 +117,86 @@ local function wifi_up()
     return okc and up and true or false
 end
 
+-- ── Cache disque du classement ───────────────────────────────────────────────
+-- Chaque actualisation RÉUSSIE enregistre le classement (général + hebdo) et les œuvres populaires
+-- dans <réglages KOReader>/sefirah/leaderboard_cache.lua. Au démarrage, hors ligne, ou si le serveur
+-- ne répond pas, on réaffiche la dernière copie (avec sa date) au lieu d'un écran vide.
+-- Le cache est ignoré si l'URL du serveur a changé.
+local STORE_MAX_PLAYERS = 50
+local _store = { loaded = false, data = {} }
+
+local function store_path()
+    return require("datastorage"):getSettingsDir() .. "/sefirah/leaderboard_cache.lua"
+end
+
+local function store_load()
+    if _store.loaded then return end
+    _store.loaded = true
+    pcall(function()
+        local f = require("luasettings"):open(store_path())
+        local d = f:readSetting("data")
+        if type(d) == "table" then _store.data = d end
+    end)
+end
+
+local function store_write()
+    pcall(function()
+        pcall(function() require("libs/libkoreader-lfs").mkdir(require("datastorage"):getSettingsDir() .. "/sefirah") end)
+        local f = require("luasettings"):open(store_path())
+        f:saveSetting("data", _store.data)
+        f:flush()
+    end)
+end
+
+-- Copie enregistrée pour cette URL de serveur, ou nil.
+local function store_get(key)
+    store_load()
+    local d = _store.data
+    if d.url ~= base_url() then return nil end
+    local e = d[key]
+    return type(e) == "table" and e or nil
+end
+
+local function store_put(key, entry)
+    store_load()
+    if _store.data.url ~= base_url() then _store.data = { url = base_url() } end
+    _store.data[key] = entry
+    store_write()
+end
+
+local function store_clear()
+    _store.loaded, _store.data = true, {}
+    store_write()
+end
+
+local function trimmed(list, n)
+    local out = {}
+    for i = 1, math.min(#list, n) do out[i] = list[i] end
+    return out
+end
+
+-- Affiche la copie enregistrée de `period` si elle existe. Renvoie true si c'est le cas.
+local function use_stored_board(period)
+    local e = store_get(period)
+    if not e or type(e.players) ~= "table" then return false end
+    cache.players, cache.players_period = e.players, period
+    cache.stale_at, cache.error = tonumber(e.at), nil
+    cache.updated_at = tonumber(e.at)
+    return true
+end
+
+-- Chargement initial (une seule fois) : dernière copie du classement général + œuvres populaires.
+local _hydrated = false
+local function hydrate()
+    if _hydrated then return end
+    _hydrated = true
+    if #cache.players == 0 then use_stored_board(cache.period or "general") end
+    local w = store_get("works")
+    if w and type(w.list) == "table" and #cache.works == 0 then
+        cache.works, cache.works_at = w.list, tonumber(w.at)
+    end
+end
+
 local function progress_data()
     local d = Settings:get("community_progress")
     if type(d) ~= "table" then d = {} end
@@ -341,6 +421,8 @@ function Leaderboard.resetRemote()
     if res and res.ok then
         Settings:set("leaderboard_reset_pending", false)
         cache.players = {}
+        cache.stale_at, cache.players_period, cache.updated_at = nil, nil, nil
+        store_clear()
         return true
     end
     if code == "not_found" then
@@ -390,11 +472,36 @@ end
 
 -- Télécharge le classement SANS rien envoyer.
 local function fetch_board(period)
-    local path = "/api/leaderboard?limit=20" .. (period == "weekly" and "&period=weekly" or "")
+    local path = "/api/leaderboard?limit=35" .. (period == "weekly" and "&period=weekly" or "")
     local res, fetch_err = request("GET", path, nil)
-    if not res then cache.error = fetch_err; return false, fetch_err end
+    if not res then
+        -- Hors ligne / serveur en panne : on garde (ou on recharge) la dernière copie enregistrée.
+        if not (cache.players_period == period and #cache.players > 0) and not use_stored_board(period) then
+            cache.error = fetch_err
+        end
+        return false, fetch_err
+    end
     cache.players = type(res.players) == "table" and res.players or (type(res.leaderboard) == "table" and res.leaderboard or {})
-    cache.error = nil
+    cache.players_period, cache.stale_at, cache.error = period, nil, nil
+    cache.updated_at = os.time()   -- date de la dernière actualisation RÉUSSIE (affichée à l'écran)
+    if period == "general" then
+        local me = trim(Settings:get("leaderboard_username")):lower()
+        for i, p in ipairs(cache.players) do
+            if me ~= "" and tostring(p.username or ""):lower() == me then
+                local rank, old = tonumber(p.rank) or i, tonumber(Settings:get("notif_rank"))
+                if old and old ~= rank then
+                    require("core.notifs").add{ text = (rank < old
+                        and T("Tu montes au classement : %de → %de place")
+                        or T("Tu descends au classement : %de → %de place")):format(old, rank) }
+                end
+                Settings:set("notif_rank", rank)
+                break
+            end
+        end
+    end
+    if #cache.players > 0 then
+        store_put(period, { players = trimmed(cache.players, STORE_MAX_PLAYERS), at = os.time() })
+    end
     return true
 end
 
@@ -406,9 +513,9 @@ local function fetch_works(force)
     local popular = request("GET", "/api/works/popular?period=week&limit=10", nil)
     if popular and type(popular.works) == "table" then
         cache.works, cache.works_at = popular.works, now
-    elseif force then
-        cache.works = {}
+        if #cache.works > 0 then store_put("works", { list = cache.works, at = now }) end
     end
+    -- Échec : on garde la liste déjà affichée / enregistrée (avant : vidée si actualisation forcée).
 end
 
 local function norm_period(period)
@@ -480,7 +587,7 @@ local function schedule_sync(period, redraw)
 end
 
 -- Accès lecture pour l'écran ui/progress.lua.
-function Leaderboard.getState() return cache end
+function Leaderboard.getState() hydrate(); return cache end
 function Leaderboard.worksHidden() return Settings:get("leaderboard_hide_works") == true end
 -- Paramètre « Masquer mes œuvres dans Populaires » : activé, mes consultations ne sont plus envoyées
 -- et celles déjà envoyées sont effacées du serveur à la prochaine synchro.
@@ -515,6 +622,27 @@ function Leaderboard.refreshFriends()
         loaded = true,
     }
     cache.friends_error = nil
+    -- Demandes envoyées qui sont devenues des amitiés.
+    local sent = Settings:get("notif_outgoing") or {}
+    for _, f in ipairs(cache.friends.friends) do
+        if f.username and sent[f.username] then
+            require("core.notifs").add{ key = "accepted:" .. f.username .. ":" .. sent[f.username],
+                text = T("%s a accepté ta demande d'ami"):format(f.username) }
+        end
+    end
+    local pending = {}
+    for _, f in ipairs(cache.friends.outgoing) do
+        if f.username then pending[f.username] = sent[f.username] or os.time() end
+    end
+    Settings:set("notif_outgoing", pending)
+    for _, f in ipairs(cache.friends.incoming) do
+        if f.username then
+            require("core.notifs").add{
+                key = "friend:" .. tostring(f.username),
+                text = T("Demande d'ami de %s"):format(tostring(f.username)),
+            }
+        end
+    end
     return true
 end
 
@@ -564,6 +692,7 @@ end
 -- on garde simplement les données affichées.
 function Leaderboard.refreshAsync(period, redraw)
     cache.period = (period == "weekly") and "weekly" or "general"
+    if cache.players_period ~= cache.period then use_stored_board(cache.period) end
     if cache.busy or not wifi_up() then return end
     cache.busy = true
     UIManager:scheduleIn(0.2, function()
@@ -593,6 +722,7 @@ function Leaderboard.backgroundSync()
 end
 
 function Leaderboard.makeRows(PANEL, redraw)
+    hydrate()
     if redraw then Leaderboard.autoRefresh(redraw) end
     local rows = {}
     rows[#rows + 1] = PANEL.makeRow("CLASSEMENT COMMUNAUTAIRE", { bold = true, height = PANEL.ROW_H })
@@ -636,7 +766,7 @@ function Leaderboard.makeRows(PANEL, redraw)
         rows[#rows + 1] = PANEL.makeRow("Aucun joueur dans le classement pour le moment.", { dim = true })
     else
         for i, player in ipairs(cache.players) do
-            if i > 20 then break end
+            if i > 35 then break end
             local name = tostring(player.username or player.pseudo or "Lecteur")
             local level = math.max(1, tonumber(player.level) or require("core.progression").level(player.xp))
             local xp = math.max(0, tonumber(player.xp) or 0)

@@ -10,7 +10,11 @@
 --   hide_words  { "18+", … }                           mots qui masquent une carte (contenu adulte)
 --   default_order "popular" | "update" | "latest" | "title" | "titlereverse"
 --   cover_budget  nombre max de fiches lues pour retrouver une couverture manquante (défaut 8)
+--   root        ""  préfixe de chemin du site quand il n'est pas à la racine (ex. "/wp" pour legionscans.com/wp)
 --   ua          User-Agent
+--   lower_types true : le site attend type=manga/manhwa… en minuscules
+--   reviews     "wpdiscuz" : onglet Avis = commentaires wpDiscuz de la fiche (1ʳᵉ page, commentaires racine)
+--   strict_list true : page avec .listupd mais sans carte = aucun résultat (pas de repli sur les liens)
 local logger = require("logger")
 local T = require("core.i18n").T
 local M = {}
@@ -122,6 +126,7 @@ function M.new(cfg)
     local ID = assert(cfg.id, "mangathemesia: id manquant")
     local DEFAULT_HOST = assert(cfg.host, "mangathemesia: host manquant")
     local LISTP = cfg.listPath or "/manga/"
+    local ROOT = (cfg.root or ""):gsub("/+$", "")   -- "" par défaut : aucun effet pour les sites à la racine
     local UA = cfg.ua or "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
     local HIDE_T, HIDE_W = cfg.hide_titles or {}, cfg.hide_words or {}
     local COVER_BUDGET = cfg.cover_budget or 8
@@ -197,6 +202,7 @@ function M.new(cfg)
         local res, idx = {}, {}
         local function add(href, name, cover, card)
             if not href or href == "" then return end
+            if norm(href):match("/list%-mode$") then return end -- lien « Text Mode » du thème, pas une œuvre
             name = trim(dec(name or ""))
             if name == "" or hidden(name, card) then return end
             local k = norm(href)
@@ -235,7 +241,7 @@ function M.new(cfg)
             end
         end
         -- 2) repli : n'importe quel lien vers une fiche
-        if #res == 0 then
+        if #res == 0 and not (cfg.strict_list and html:find('class="listupd"', 1, true)) then
             for tag, in_html in html:gmatch("(<a%s[^>]->)(.-)</a>") do
                 local href = attr(tag, "href")
                 if href and is_work(href) then
@@ -269,8 +275,11 @@ function M.new(cfg)
         { "all", "Tous" }, { "ongoing", "En cours" }, { "completed", "Terminé" }, { "hiatus", "En pause" } }) }
     local TYPE_F = { key = "type", label = "Type", default = "all", options = opts({
         { "all", "Tous" }, { "Manga", "Manga" }, { "Manhwa", "Manhwa" }, { "Manhua", "Manhua" }, { "Comic", "Comic" } }) }
+    if cfg.lower_types then
+        for _, o in ipairs(TYPE_F.options) do o.id = o.id:lower() end
+    end
     local function genre_opts(list)
-        local o = { { id = "all", label = "Tous" } }
+        local o = { { id = "", label = "Tous" } } -- id "" = « rien de coché » en sélection multiple
         for _, g in ipairs(list or {}) do
             if type(g) == "table" then o[#o + 1] = { id = g.id, label = g.label or g.id } end
         end
@@ -293,12 +302,21 @@ function M.new(cfg)
         local s = fval(filters, "status"); if s then q[#q + 1] = "status=" .. enc(s) end
         local t = fval(filters, "type");   if t then q[#q + 1] = "type=" .. enc(t) end
         local g = fval(filters, "genre")
-        if g then for x in g:gmatch("[^,]+") do q[#q + 1] = "genre%5B%5D=" .. enc(x) end end
-        return BASE .. LISTP .. "?" .. table.concat(q, "&")
+        if g then for x in g:gmatch("[^,]+") do
+            if x ~= "all" then q[#q + 1] = "genre%5B%5D=" .. enc(x) end -- « all » : ancien réglage mémorisé
+        end end
+        -- Filtre +18 : on demande au site d'exclure ses genres adultes (genre[]=-slug).
+        local okA, AdultF = pcall(require, "core.adult")
+        if okA and AdultF.blocked() then
+            for _, o in ipairs(GENRE_F.options or {}) do
+                if AdultF.isAdult({ name = o.label }) then q[#q + 1] = "genre%5B%5D=-" .. enc(o.id) end
+            end
+        end
+        return BASE .. ROOT .. LISTP .. "?" .. table.concat(q, "&")
     end
 
     local ext = { id = ID, name = cfg.name or ID, site = BASE, lang = cfg.lang or "en", version = cfg.version or "1.0.0",
-        type = "manga", popularFilters = FILTERS, searchFilters = {}, hasReviews = false, chapterCommentsPanel = false }
+        type = "manga", adultDeep = true, popularFilters = FILTERS, searchFilters = {}, hasReviews = cfg.reviews == "wpdiscuz", chapterCommentsPanel = false }
 
     function ext:popularNovels(page, options)
         page = tonumber(page) or 1
@@ -314,7 +332,7 @@ function M.new(cfg)
         term = trim(tostring(term or ""))
         if term == "" then return ext:popularNovels(page, options) end
         page = tonumber(page) or 1
-        local url = (page > 1 and (BASE .. "/page/" .. page .. "/") or (BASE .. "/")) .. "?s=" .. enc(term)
+        local url = (page > 1 and (BASE .. ROOT .. "/page/" .. page .. "/") or (BASE .. ROOT .. "/")) .. "?s=" .. enc(term)
         local html, err = get(url)
         if not html then
             if page > 1 then return { novels = {} } end
@@ -325,7 +343,7 @@ function M.new(cfg)
 
     -- genres relus sur le site (la liste intégrée sert de secours)
     function ext:loadFilters()
-        local html = get(LISTP)
+        local html = get(ROOT .. LISTP)
         if html then
             local list, seen = {}, {}
             for tag, rest in html:gmatch('(<input[^>]-name="genre%[%]"[^>]->)(.-)</li>') do
@@ -385,7 +403,15 @@ function M.new(cfg)
         if mg then
             for a in mg:gmatch("<a[^>]*>(.-)</a>") do local g = txt(a); if g ~= "" then genres[#genres + 1] = g end end
         end
-        return { name = name, path = path, cover = cover, summary = summary, author = author, status = status, genres = genres }
+        -- Widget de notation (wpDiscuz) collé à la description : « 5 1 voteArticle Rating ».
+        -- On le retire et la note passe dans la ligne d'infos grise (★).
+        local rating
+        local before, score, votes = summary:match("^(.-)%f[%d]([%d%.]+)%s+(%d+)%s*[Vv]ot%a-%s*Article%s+Rating%s*$")
+        if before then
+            summary = trim(before)
+            if tonumber(votes) > 0 then rating = tonumber(score) end
+        end
+        return { name = name, path = path, cover = cover, summary = summary, author = author, status = status, genres = genres, rating = rating }
     end
 
     function ext:parseNovelMeta(path)
@@ -409,6 +435,11 @@ function M.new(cfg)
                 local k = norm(href)
                 local num = in_html:match('class="chapternum"[^>]*>(.-)</span>')
                 local name = txt(num or in_html)
+                do -- le thème répète le numéro : « Chapter 01 - 01 » -> « Chapter 01 », « 87 - 87 + EXTRA » -> « 87 + EXTRA »
+                    local a, b, rest = name:match("^(.-)%s+%-%s+(%d[%d%.]*)(.*)$")
+                    local an = a and a:match("(%d[%d%.]*)%s*$")
+                    if an and tonumber(an) and tonumber(an) == tonumber(b) then name = a .. rest end
+                end
                 if name == "" then name = trim(dec(attr(tag, "title") or "")) end
                 if seen[k] then
                     if #name > #seen[k].name then seen[k].name = name end
@@ -428,6 +459,48 @@ function M.new(cfg)
         for i, c in ipairs(ch) do c.chapter_number = i end
         m.chapters, m.totalPages = ch, 1
         return m
+    end
+
+    -- ── avis : commentaires wpDiscuz de la fiche (rendus dans le HTML, sans AJAX) ──
+    local MONTHS = { enero = 1, febrero = 2, marzo = 3, abril = 4, mayo = 5, junio = 6, julio = 7, agosto = 8,
+        septiembre = 9, setiembre = 9, octubre = 10, noviembre = 11, diciembre = 12 }
+    local function es_date(s) -- « octubre 5, 2025 4:32 am » -> « 2025-10-05 »
+        local mo, d, y = tostring(s or ""):lower():match("^(%a+)%s+(%d+),%s*(%d%d%d%d)")
+        mo = mo and MONTHS[mo]
+        if not mo then return nil end
+        return string.format("%04d-%02d-%02d", tonumber(y), mo, tonumber(d))
+    end
+    if cfg.reviews == "wpdiscuz" then
+        function ext:parseReviews(path, page, sort)
+            if (tonumber(page) or 1) > 1 then return { reviews = {}, has_more = false } end -- tout est sur la 1ʳᵉ page
+            local html, err = get(path)
+            if not html then return { reviews = {}, has_more = false, error = tostring(err or "site injoignable") } end
+            local starts = {}
+            for pos, id in html:gmatch("()<div id=['\"]wpd%-comm%-(%d+)_%d+['\"]") do starts[#starts + 1] = { pos = pos, id = id } end
+            local out = {}
+            for i, s in ipairs(starts) do
+                local seg = html:sub(s.pos, (starts[i + 1] and starts[i + 1].pos or #html + 1) - 1)
+                local depth = tonumber(seg:match("wpd_comment_level%-(%d+)")) or 1
+                local body = seg:match('class="wpd%-comment%-text">(.-)</div>')
+                local author = seg:match('class="wpd%-comment%-author[^"]*">(.-)</div>')
+                if depth == 1 and body and author and not seg:find("wpd-unapproved", 1, true) then
+                    local avatar = seg:match("<noscript><img[^>]-src=['\"]([^'\"]+)['\"]")
+                    local likes = tonumber(seg:match("wpd%-vote%-result[^>]*>(%-?%d+)<")) or 0
+                    local content = para(body)
+                    if content ~= "" then
+                        out[#out + 1] = { id = s.id, author = txt(author) ~= "" and txt(author) or "Anonyme",
+                            avatar = avatar and abs(dec(avatar)) or nil, content = content, likes = likes,
+                            date = es_date(seg:match('class="wpd%-comment%-date" title="([^"]*)"')) }
+                    end
+                end
+            end
+            if sort == "oldest" then
+                for a = 1, math.floor(#out / 2) do out[a], out[#out + 1 - a] = out[#out + 1 - a], out[a] end
+            elseif sort == "mostliked" then
+                table.sort(out, function(x, y) return x.likes > y.likes end)
+            end
+            return { reviews = out, has_more = false }
+        end
     end
 
     -- ── pages du chapitre : <img> de #readerarea ET/OU liste "images" du script ts_reader ──

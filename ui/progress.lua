@@ -48,7 +48,7 @@ local Progress = {}
 local _screen, _tab = nil, "progress"
 local _qtab, _rtab, _atab = "daily", "general", "easy"
 local _nav = nil                                -- glisser gauche/droite (classement)
-local _rpage = 1                               -- page du classement (1 : top 10, 2 : 11 à 20)
+local _rpage = 1                               -- page du classement (1 : rangs 1 à 15, suivantes : 20 joueurs)
 local _apage = 1                               -- page courante de la liste de succès
 local _qpage = 1                               -- page courante de la liste de quêtes (Long terme)
 local K = 1                                    -- facteur d'échelle vertical (petits écrans)
@@ -901,15 +901,19 @@ local function build_rank(avail, redraw)
     local me = Quests.getProgress()
     local showing_works = _rtab == "works"
     local count = showing_works and #works or #players
-    -- Classement : le podium (1 à 3) est au-dessus ; page 1 = rangs 4 à 10, page 2 = rangs 11 à 20.
-    -- 10 joueurs par page (page 1 : podium 1-3 + rangs 4 à 10, page 2 : 11 à 20, etc.).
-    local paged = not showing_works and count > 10
-    local npages = paged and math.ceil(count / 10) or 1
+    -- Classement : le podium (1 à 3) est au-dessus.
+    -- Page 1 : rangs 1 à 15 (podium + rangs 4 à 15) ; pages suivantes : 20 joueurs par page.
+    local FIRST_PAGE, OTHER_PAGES = 15, 20
+    local paged = not showing_works and count > FIRST_PAGE
+    local npages = paged and (1 + math.ceil((count - FIRST_PAGE) / OTHER_PAGES)) or 1
     _rpage = math.max(1, math.min(_rpage, npages))
     local first_row, last_row
     if showing_works then first_row, last_row = 1, math.min(count, 12)
-    elseif _rpage == 1 then first_row, last_row = 4, math.min(count, 10)
-    else first_row, last_row = 10 * (_rpage - 1) + 1, math.min(count, 10 * _rpage) end
+    elseif _rpage == 1 then first_row, last_row = 4, math.min(count, FIRST_PAGE)
+    else
+        first_row = FIRST_PAGE + OTHER_PAGES * (_rpage - 2) + 1
+        last_row = math.min(count, FIRST_PAGE + OTHER_PAGES * (_rpage - 1))
+    end
     -- Glisser vers la gauche = page suivante, vers la droite = page précédente.
     if paged then
         _nav = {
@@ -918,10 +922,13 @@ local function build_rank(avail, redraw)
         }
     end
     local show_podium = not showing_works and _rpage == 1
-    local FIXED = 12 + 40 + 12 + (show_podium and PODIUM_H + 12 or 0) + 30 + 12 + (showing_works and 46 or 40 + 12) + 36 + 12 + (paged and 30 or 0)
+    -- Date de la dernière actualisation réussie (classement ou œuvres populaires selon l'onglet).
+    local updated = count > 0 and (showing_works and tonumber(st.works_at) or tonumber(st.updated_at)) or nil
+    local stale = updated ~= nil
+    local FIXED = 12 + 40 + 12 + (show_podium and PODIUM_H + 12 or 0) + 30 + 12 + (showing_works and 46 or 40 + 12) + 36 + 12 + (paged and 30 or 0) + (stale and 22 or 0)
     local nrows = math.max(0, last_row - first_row + 1)
     local fit = math.floor((units(avail) - FIXED) / 34)
-    -- 10 joueurs par page quoi qu'il arrive : c'est l'échelle verticale (K) qui s'adapte si l'écran est petit.
+    -- Nombre de joueurs par page fixe (15 puis 20) : c'est l'échelle verticale (K) qui s'adapte si l'écran est petit.
     last_row = first_row + nrows - 1
     K = math.min(1, units(avail) / (FIXED + 34 * nrows))
     local w = W - 2 * M
@@ -944,6 +951,12 @@ local function build_rank(avail, redraw)
     end
 
     local rows = { rgap(sz(12)), rank_tabs(redraw), rgap(sz(12)) }
+    -- Dernière actualisation réussie ; « hors ligne » si ce qu'on voit est la copie enregistrée.
+    if stale then
+        local offline = (not showing_works and tonumber(st.stale_at)) and (T(" · ") .. T("copie enregistrée")) or ""
+        rows[#rows + 1] = inset(text(T("Dernière actualisation : ") .. os.date("%d/%m %H:%M", updated) .. offline, 12, { color = DARK, max_w = w }))
+        rows[#rows + 1] = rgap(sz(4))
+    end
 
     -- Podium 2 · 1 · 3
     if show_podium then

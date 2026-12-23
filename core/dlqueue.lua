@@ -132,6 +132,12 @@ local function toast(text, timeout, force)
     end)
 end
 
+-- Toast + trace dans la cloche (la trace reste même si les toasts sont coupés).
+local function report(job, text, timeout, force)
+    require("core.notifs").add{ text = text, source_id = job.source_id, path = job.novel_path }
+    toast(text, timeout, force)
+end
+
 -- ── Fichier ──────────────────────────────────────────────────────────────────
 
 local function load_q()
@@ -438,9 +444,9 @@ local function finish_slice(job, slice, results)
             prune_done()
             local name = cut(job.novel_name or job.novel_path, 30)
             if (job.failed or 0) > 0 then
-                toast(string.format(tr("%s : terminé, %d chapitre(s) en échec."), name, job.failed), 4)
+                report(job, string.format(tr("%s : terminé, %d chapitre(s) en échec."), name, job.failed), 4)
             else
-                toast(string.format(tr("Téléchargement terminé : %s"), name), 3)
+                report(job, string.format(tr("Téléchargement terminé : %s"), name), 3)
             end
         end
         save_q()
@@ -450,7 +456,7 @@ local function finish_slice(job, slice, results)
         recount(job)
         if no_space then
             if job.kind == "auto" then remove_job(job) end
-            toast(string.format(tr("%s : stockage plein, téléchargement arrêté. Libère de l'espace puis réessaie depuis la file d'attente."),
+            report(job, string.format(tr("%s : stockage plein, téléchargement arrêté. Libère de l'espace puis réessaie depuis la file d'attente."),
                 cut(job.novel_name or job.novel_path, 24)), 5, true)
             save_q()
             notify("state", job)
@@ -460,7 +466,7 @@ local function finish_slice(job, slice, results)
             job.error = "stalled"
             job.retry_at = nil
             if job.kind == "auto" then remove_job(job) end
-            toast(string.format(tr("%s : téléchargement bloqué. Réessaie depuis la file d'attente."),
+            report(job, string.format(tr("%s : téléchargement bloqué. Réessaie depuis la file d'attente."),
                 cut(job.novel_name or job.novel_path, 24)), 4)
             save_q()
             notify("state", job)
